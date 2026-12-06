@@ -35,24 +35,38 @@ struct ContentView: View {
 
     private var sidebar: some View {
         List {
-            // On compact width there is no detail column, so the demo gets
-            // its own entry point in the list.
-            if horizontalSizeClass == .compact {
-                Section("Demo") {
-                    NavigationLink {
-                        concurrencyDemo
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Swift 6 Strict Concurrency")
-                                Text("Actors, cancellation, live progress")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "cpu")
-                                .foregroundStyle(.blue)
+            Section("Demo") {
+                NavigationLink {
+                    StaffLineView()
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Music Score")
+                            Text("A five-line staff with the A–G scale")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
+                    } icon: {
+                        Image(systemName: "music.staff")
+                            .foregroundStyle(.purple)
+                    }
+                }
+
+                // On compact width there is no detail column, so the demo
+                // gets its own entry point in the list.
+                NavigationLink {
+                    concurrencyDemo
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Swift 6 Strict Concurrency")
+                            Text("Actors, cancellation, live progress")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "cpu")
+                            .foregroundStyle(.blue)
                     }
                 }
             }
