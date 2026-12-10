@@ -69,6 +69,22 @@ struct ContentView: View {
                             .foregroundStyle(.blue)
                     }
                 }
+
+                NavigationLink {
+                    VoiceMemosView()
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Voice Memos")
+                            Text("Record, play back, and delete memos")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "mic.fill")
+                            .foregroundStyle(.red)
+                    }
+                }
             }
 
             Section("Saved Items") {
