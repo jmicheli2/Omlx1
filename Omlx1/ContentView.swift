@@ -85,6 +85,22 @@ struct ContentView: View {
                             .foregroundStyle(.red)
                     }
                 }
+
+                NavigationLink {
+                    MoviesView()
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Movies")
+                            Text("Record, play back, and delete movies")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "video")
+                            .foregroundStyle(.orange)
+                    }
+                }
             }
 
             Section("Saved Items") {
