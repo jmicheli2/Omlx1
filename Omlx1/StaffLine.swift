@@ -93,6 +93,9 @@ private struct StaffCanvas: View {
             }
         }
         .frame(minHeight: 220)
+        .accessibilityElement()
+        .accessibilityLabel("Music staff")
+        .accessibilityValue("An ascending A to G scale in treble clef: A, B, C, D, E, F, G")
     }
 
     private func drawNote(in context: inout GraphicsContext,

@@ -39,10 +39,26 @@ private struct RecorderSettings: @unchecked Sendable {
 /// the main thread, and AVFoundation exposes no async replacements. All of
 /// those calls therefore run on a private serial queue, serialized so the
 /// recorder always sees start/stop/level operations in order.
-private final class RecorderEngine: @unchecked Sendable {
+private nonisolated final class RecorderEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.omlx1.audio.recorder",
                                       qos: .userInitiated)
     nonisolated(unsafe) private var recorder: AVAudioRecorder?
+
+    /// Retained so the recorder can deliver delegate callbacks; AVAudioRecorder
+    /// holds its delegate weakly. The delegate only keeps a weak reference
+    /// back, so no retain cycle is possible.
+    nonisolated(unsafe) private var delegate: AudioRecorderDelegate?
+
+    /// Invoked (on the engine queue) when the recorder finishes for a reason
+    /// other than a user-initiated stop.
+    private var onUnexpectedFinish: (@Sendable () -> Void)?
+
+    /// Set the handler that fires when recording finishes unexpectedly.
+    func setUnexpectedFinishHandler(_ handler: @escaping @Sendable () -> Void) {
+        queue.async {
+            self.onUnexpectedFinish = handler
+        }
+    }
 
     /// Configure and activate the session, then create, configure, and start
     /// the recorder. Runs entirely off-main: creating an AVAudioRecorder
@@ -59,9 +75,12 @@ private final class RecorderEngine: @unchecked Sendable {
                     }
                     let newRecorder = try AVAudioRecorder(url: url, settings: settings.raw as [String: Any])
                     newRecorder.isMeteringEnabled = true
+                    let newDelegate = AudioRecorderDelegate(engine: self)
+                    newRecorder.delegate = newDelegate
                     guard newRecorder.prepareToRecord(), newRecorder.record() else {
                         throw RecordingError.configurationFailed
                     }
+                    self.delegate = newDelegate
                     self.recorder = newRecorder
                     continuation.resume()
                 } catch {
@@ -76,11 +95,32 @@ private final class RecorderEngine: @unchecked Sendable {
     func stop() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async {
+                // Detach the delegate first: AVAudioRecorder delivers
+                // audioRecorderDidFinishRecording after stop(), and that
+                // callback must only count as unexpected if this stop did
+                // not cause it.
+                self.recorder?.delegate = nil
+                self.delegate = nil
                 self.recorder?.stop()
                 self.recorder = nil
                 AudioSessionControl.deactivate()
                 continuation.resume()
             }
+        }
+    }
+
+    /// Handle the recorder finishing when `stop()` was not called — the audio
+    /// stack ended the recording on its own. Tears down the recorder and
+    /// session, then reports the finish. Safe to call after `stop()`: the
+    /// nil guard makes it a no-op in that case.
+    func unexpectedFinish(successfully: Bool) {
+        queue.async {
+            guard self.recorder != nil else { return }
+            self.recorder?.delegate = nil
+            self.delegate = nil
+            self.recorder = nil
+            AudioSessionControl.deactivate()
+            self.onUnexpectedFinish?()
         }
     }
 
@@ -99,6 +139,21 @@ private final class RecorderEngine: @unchecked Sendable {
     }
 }
 
+/// AVAudioRecorder delegate that forwards unexpected finishes to the engine.
+private nonisolated final class AudioRecorderDelegate: NSObject,
+                                                      AVAudioRecorderDelegate {
+    private weak var engine: RecorderEngine?
+
+    init(engine: RecorderEngine) {
+        self.engine = engine
+    }
+
+    func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder,
+                                         successfully flag: Bool) {
+        engine?.unexpectedFinish(successfully: flag)
+    }
+}
+
 /// Wraps AVAudioRecorder with a simple start/stop interface.
 ///
 /// AVFoundation objects are not Sendable, so this type is confined to the
@@ -108,6 +163,18 @@ private final class RecorderEngine: @unchecked Sendable {
 final class AudioRecorder {
     private let engine = RecorderEngine()
     private(set) var currentURL: URL?
+
+    /// Called on the main actor when the recorder stops for a reason other
+    /// than a user-initiated stop (interruption, system teardown).
+    var onUnexpectedStop: (() -> Void)?
+
+    init() {
+        engine.setUnexpectedFinishHandler { [weak self] in
+            Task { @MainActor in
+                self?.onUnexpectedStop?()
+            }
+        }
+    }
 
     /// Request microphone permission.
     func requestPermission() async -> Bool {

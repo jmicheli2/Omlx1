@@ -71,27 +71,22 @@ private final class PlayerEngine: @unchecked Sendable {
         }
     }
 
-    /// True if `player` is still the engine's current player. Runs on
-    /// the queue, serialized with every player mutation, so a finish
-    /// callback can tell whether it is stale (from a player that a
-    /// later `start` already replaced).
-    func isCurrent(_ player: AVAudioPlayer) async -> Bool {
+    /// If `player` is still the engine's current player, release its
+    /// reference and deactivate the session in one atomic queue step.
+    /// Returns whether the player was current. Doing the check and the
+    /// clear together matters: as two separate steps, a `start` that
+    /// replaces the player in between would be killed by the stale
+    /// finish callback's `clear`.
+    func clearIfCurrent(_ player: AVAudioPlayer) async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             queue.async {
-                continuation.resume(returning: self.player === player)
-            }
-        }
-    }
-
-    /// Release the player reference after natural playback end and
-    /// deactivate the session, without calling `stop()`.
-    /// Runs entirely off-main.
-    func clear() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async {
+                guard self.player === player else {
+                    continuation.resume(returning: false)
+                    return
+                }
                 self.player = nil
                 AudioSessionControl.deactivate()
-                continuation.resume()
+                continuation.resume(returning: true)
             }
         }
     }
@@ -141,11 +136,11 @@ final class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
-            // Ignore callbacks from a player that a later play() already
-            // replaced; otherwise a late finish would cut off the new memo.
-            guard await self.engine.isCurrent(player) else { return }
+            // One atomic queue step both checks staleness and clears:
+            // checking "is current" and clearing as two steps would let
+            // a memo started in between be killed by this stale finish.
+            guard await self.engine.clearIfCurrent(player) else { return }
             self.playing = false
-            await self.engine.clear()
             self.onFinish?()
         }
     }

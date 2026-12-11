@@ -29,14 +29,17 @@ struct MovieRow: View {
                     .foregroundStyle(isPlaying ? .red : .blue)
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel(isPlaying ? "Stop playback" : "Play movie")
             ShareLink(item: movie.url) {
                 Image(systemName: "square.and.arrow.up")
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Share movie")
             Button(role: .destructive, action: onDelete) {
                 Image(systemName: "trash")
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Delete movie")
         }
         .padding(.vertical, 4)
     }

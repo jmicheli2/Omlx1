@@ -48,7 +48,9 @@ final class MovieModel {
         return docs.appendingPathComponent("Movies", isDirectory: true)
     }()
 
-    private var timer: Timer?
+    /// Elapsed-time ticker for the recording screen; a `Task` loop so
+    /// cancellation is structured and no run-loop scheduling is needed.
+    private var timerTask: Task<Void, Never>?
 
     /// Set by `stopAll()` while a recording is still starting, so it is
     /// stopped as soon as it begins instead of running with no screen.
@@ -211,19 +213,20 @@ final class MovieModel {
     }
 
     private func startTimer() {
-        timer?.invalidate()
+        timerTask?.cancel()
         let start = Date()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
+        timerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.state == .recording else { return }
                 self.elapsedRecordingTime = Date().timeIntervalSince(start)
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
 
     private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
+        timerTask?.cancel()
+        timerTask = nil
     }
 
     // MARK: - Playback
@@ -272,10 +275,8 @@ final class MovieModel {
     }
 
     private func handlePlaybackFinished() {
-        removePlaybackObserver()
-        player.pause()
-        player.replaceCurrentItem(with: nil)
-        state = .idle
+        // Same teardown as stopping playback by hand; keep one code path.
+        stopPlayback()
     }
 
     /// Remove the current item's end-of-playback observer, if any.

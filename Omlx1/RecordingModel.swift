@@ -57,20 +57,21 @@ final class RecordingModel {
     /// started is discarded so it cannot overwrite a fresher list.
     private var reloadGeneration = 0
 
-    var playerIsPlaying: Bool {
-        player.isPlaying
-    }
-
-    private var recordingsDirectory: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    private let recordingsDirectory: URL = {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         return docs.appendingPathComponent("Recordings", isDirectory: true)
-    }
+    }()
 
     init() {
         player.onFinish = { [weak self] in
             guard let self else { return }
             if case .playing = self.state {
                 self.state = .idle
+            }
+        }
+        recorder.onUnexpectedStop = { [weak self] in
+            Task { @MainActor in
+                self?.recordingEndedUnexpectedly()
             }
         }
     }
@@ -197,6 +198,19 @@ final class RecordingModel {
         state = .idle
     }
 
+    /// Handle the recorder finishing without a user-initiated stop (e.g.
+    /// iOS took the audio session away, or the recording hit a hardware
+    /// limit). Mirrors MovieModel's `recordingEndedUnexpectedly()`.
+    private func recordingEndedUnexpectedly() {
+        guard state == .recording else { return }
+        elapsedTimer?.invalidate()
+        levelTimer?.invalidate()
+        elapsedTimer = nil
+        levelTimer = nil
+        state = .idle
+        Task { await reload() }
+    }
+
     private func startElapsedTimer() {
         let start = Date()
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -231,11 +245,15 @@ final class RecordingModel {
         case .idle, .playing:
             break
         }
+        // Flip the state before the first await so a double-tap cannot
+        // start a second playback, mirroring MovieModel.play(_:).
+        state = .playing(recording.id)
         do {
             try await player.play(url: recording.url)
-            state = .playing(recording.id)
         } catch {
-            state = .idle
+            if case .playing(let id) = state, id == recording.id {
+                state = .idle
+            }
         }
     }
 

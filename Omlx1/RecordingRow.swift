@@ -19,10 +19,11 @@ struct RecordingRow: View {
         HStack(spacing: 12) {
             Button(action: onPlay) {
                 Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 30))
+                    .font(.title2)
                     .foregroundStyle(isPlaying ? Color.red : Color.accentColor)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isPlaying ? "Stop playback" : "Play recording")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(recording.displayName)
@@ -40,9 +41,10 @@ struct RecordingRow: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 20))
+                    .font(.title3)
                     .foregroundStyle(.secondary)
             }
+            .accessibilityLabel("More options")
         }
         .padding(.vertical, 2)
     }

@@ -21,9 +21,14 @@ struct Recording: Identifiable, Hashable, Sendable {
         "Memo \(createdAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
+    var formattedDuration: String { duration.formattedDuration }
+}
+
+extension TimeInterval {
+    /// Pretty duration as "m:ss" (e.g. "1:05").
     var formattedDuration: String {
-        let minutes = Int(duration) / 60
-        let seconds = Int(duration) % 60
+        let minutes = Int(self) / 60
+        let seconds = Int(self) % 60
         return String(format: "%d:%02d", minutes, seconds)
     }
 }

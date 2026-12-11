@@ -8,26 +8,13 @@
 import SwiftUI
 
 struct ContentView: View {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var coordinator = WorkCoordinator()
 
     var body: some View {
-        Group {
-            if horizontalSizeClass == .compact {
-                // iPhone: NavigationSplitView collapses to a sidebar-only stack
-                // and the detail column is unreachable, which is why the demo
-                // also has its own entry in the list (shown on iPad as well,
-                // where the detail column shows the demo by default).
-                NavigationStack {
-                    sidebar
-                }
-            } else {
-                NavigationSplitView {
-                    sidebar
-                } detail: {
-                    concurrencyDemo
-                }
-            }
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            concurrencyDemo
         }
     }
 
@@ -39,7 +26,7 @@ struct ContentView: View {
                 } label: {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Music Score")
+                            Text("Music Staff")
                             Text("A five-line staff with the A–G scale")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
