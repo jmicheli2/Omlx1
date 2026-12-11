@@ -2,7 +2,7 @@
 //  MovieRow.swift
 //  Omlx1
 //
-//  A single movie row: name, duration, play/stop toggle, delete.
+//  A single movie row: name, duration, play/stop toggle, share, delete.
 //
 
 import SwiftUI
@@ -27,6 +27,10 @@ struct MovieRow: View {
                 Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle.fill")
                     .font(.title2)
                     .foregroundStyle(isPlaying ? .red : .blue)
+            }
+            .buttonStyle(.borderless)
+            ShareLink(item: movie.url) {
+                Image(systemName: "square.and.arrow.up")
             }
             .buttonStyle(.borderless)
             Button(role: .destructive, action: onDelete) {

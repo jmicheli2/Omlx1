@@ -65,6 +65,12 @@ final class MovieModel {
     /// worst a no-op token; no deinit cleanup is needed.
     private var playbackObserver: NSObjectProtocol?
 
+    init() {
+        recorder.onUnexpectedStop = { [weak self] _ in
+            self?.recordingEndedUnexpectedly()
+        }
+    }
+
     // MARK: - List management
 
     /// Rebuild the list by scanning the Movies directory. Called from the
@@ -120,6 +126,9 @@ final class MovieModel {
         switch state {
         case .idle:
             state = .starting
+            // Reset here, not in startRecording(): a stopAll() that runs
+            // before the Task below starts must not have its flag cleared.
+            stopWhenStarted = false
             Task {
                 await startRecording()
             }
@@ -152,7 +161,6 @@ final class MovieModel {
 
     private func startRecording() async {
         permissionDenied = false
-        stopWhenStarted = false
 
         let granted = await Task.detached(priority: .userInitiated) {
             await MovieRecorder.requestPermission()
@@ -189,6 +197,17 @@ final class MovieModel {
             await reload()
         }
         state = .idle
+    }
+
+    /// The recorder stopped on its own (phone call, backgrounding, disk
+    /// error). Drop out of the recording state and list whatever was saved.
+    /// Only a `.recording` state is reset: if a stop is already in flight,
+    /// `finishRecording()` owns the transition to idle.
+    private func recordingEndedUnexpectedly() {
+        guard state == .recording else { return }
+        stopTimer()
+        state = .idle
+        Task { await reload() }
     }
 
     private func startTimer() {
@@ -235,8 +254,14 @@ final class MovieModel {
             }
         }
         player.replaceCurrentItem(with: item)
-        player.play()
         state = .playing(movie.id)
+        // AVPlayer defaults to .soloAmbient, which the silent switch mutes;
+        // set .playback first, then start unless playback was stopped meanwhile.
+        Task {
+            await recorder.preparePlayback()
+            guard state == .playing(movie.id) else { return }
+            player.play()
+        }
     }
 
     func stopPlayback() {

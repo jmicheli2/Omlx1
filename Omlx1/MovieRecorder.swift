@@ -73,6 +73,13 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
     nonisolated(unsafe) private var pendingStart: CheckedContinuation<Void, any Error>?
     /// The continuation parked by `stop`, resumed by the delegate callback.
     nonisolated(unsafe) private var pendingFinish: CheckedContinuation<URL?, any Error>?
+    /// Called when a running recording ends without `stop` being asked
+    /// (phone call, backgrounding, disk error). Only touched on `queue`.
+    nonisolated(unsafe) private var onUnexpectedFinish: (@Sendable (URL?) -> Void)?
+
+    func setUnexpectedFinishHandler(_ handler: @escaping @Sendable (URL?) -> Void) {
+        queue.async { self.onUnexpectedFinish = handler }
+    }
 
     /// Configure the session, activate the audio session, and start recording
     /// to `url`. Runs entirely off-main.
@@ -82,6 +89,9 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
                 do {
                     let session = AVCaptureSession()
                     let fileOutput = AVCaptureMovieFileOutput()
+                    // The app audio session is configured explicitly below;
+                    // stop the capture session from reconfiguring it too.
+                    session.automaticallyConfiguresApplicationAudioSession = false
 
                     // The configuration transaction must be fully committed
                     // BEFORE startRunning: AVCaptureSession traps if it is
@@ -149,6 +159,20 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
         }
     }
 
+    /// Switch the audio session to playback so movies are audible with the
+    /// ring/silent switch off. Runs on the recorder queue, so it is ordered
+    /// with `start` and cannot overwrite a recording's session category.
+    func preparePlayback() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                try? AudioSessionControl.activate { audio in
+                    try audio.setCategory(.playback, mode: .moviePlayback)
+                }
+                continuation.resume()
+            }
+        }
+    }
+
     /// Called by the recording delegate once AVFoundation confirms that
     /// recording began. Resumes the continuation parked by `start`.
     func recordingDidStart() {
@@ -200,6 +224,11 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
         queue.async {
             let continuation = self.pendingFinish
             self.pendingFinish = nil
+            // If recording failed to start, AVFoundation skips
+            // `didStartRecordingTo` and calls straight through to here, so
+            // `start` is still parked. Fail it, or the caller hangs forever.
+            let pendingStart = self.pendingStart
+            self.pendingStart = nil
 
             self.session?.stopRunning()
             self.session = nil
@@ -207,7 +236,17 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
             self.delegate = nil
             AudioSessionControl.deactivate()
 
-            guard let continuation else { return }
+            if let pendingStart {
+                pendingStart.resume(throwing: error ?? MovieError.configurationFailed)
+                return
+            }
+
+            guard let continuation else {
+                // Nobody asked to stop: the recording was interrupted. The
+                // file is usually still playable, so hand back the URL.
+                self.onUnexpectedFinish?(url)
+                return
+            }
             // Some AVFoundation versions report a recording that was stopped
             // cleanly as an error carrying AVErrorRecordingSuccessfullyFinishedKey
             // = true; treat that as success, not failure.
@@ -234,14 +273,28 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
 final class MovieRecorder {
     private let engine = MovieRecorderEngine()
 
-    /// Request camera permission. Nonisolated so callers can await it from
-    /// a detached task.
-    nonisolated static func requestPermission() async -> Bool {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                continuation.resume(returning: granted)
+    /// Called on the main actor when a recording ends on its own, without
+    /// `stopRecording()` (phone call, backgrounding, disk error).
+    var onUnexpectedStop: ((URL?) -> Void)?
+
+    init() {
+        engine.setUnexpectedFinishHandler { [weak self] url in
+            Task { @MainActor in
+                self?.onUnexpectedStop?(url)
             }
         }
+    }
+
+    /// Request camera and microphone permission. Returns whether the camera
+    /// was granted; the microphone is optional (movies record silently
+    /// without it), but asking here, before the session is built, means the
+    /// first recording has sound instead of silently skipping the audio input.
+    /// Nonisolated so callers can await it from a detached task.
+    nonisolated static func requestPermission() async -> Bool {
+        let camera = await AVCaptureDevice.requestAccess(for: .video)
+        guard camera else { return false }
+        _ = await AVCaptureDevice.requestAccess(for: .audio)
+        return true
     }
 
     /// Start recording to a new .mov file inside `directory`.
@@ -266,6 +319,11 @@ final class MovieRecorder {
         } catch {
             throw MovieError.configurationFailed
         }
+    }
+
+    /// Configure the audio session for movie playback, off the main thread.
+    func preparePlayback() async {
+        await engine.preparePlayback()
     }
 
     /// Stop recording and return the recorded file URL, if any.

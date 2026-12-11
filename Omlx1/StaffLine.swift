@@ -46,8 +46,10 @@ private struct StaffCanvas: View {
         Canvas { context, size in
             // Derive the spacing from both dimensions so the staff and the
             // seven notes always fit, then center the staff vertically.
-            let spacing = min(size.height / 7, size.width / 13)
-            let yOffset = (size.height - spacing * 7) / 2
+            // 8.5 spacings tall: 1.5 above the staff, 4 for the staff, and
+            // 3 below for the down stems (B4's reaches 1.5) plus labels.
+            let spacing = min(size.height / 8.5, size.width / 13)
+            let yOffset = (size.height - spacing * 8.5) / 2
             let topY = yOffset + spacing * 1.5     // room above for ledgers
             let bottomY = topY + spacing * 4
             let half = spacing / 2
@@ -78,16 +80,16 @@ private struct StaffCanvas: View {
                 drawNote(in: &context,
                          at: CGPoint(x: x, y: y),
                          diatonicStep: note.diatonicStep,
-                         spacing: spacing,
-                         topY: topY)
+                         spacing: spacing)
 
-                // Letter label below the staff.
+                // Letter label below the staff, clear of the longest down
+                // stem (B4's ends 1.5 spacings below the bottom line).
                 let label = context.resolve(
                     Text(note.name)
                         .font(.system(size: spacing * 0.9, weight: .medium))
                         .foregroundStyle(.secondary)
                 )
-                context.draw(label, at: CGPoint(x: x, y: bottomY + spacing * 1.1))
+                context.draw(label, at: CGPoint(x: x, y: bottomY + spacing * 2.3))
             }
         }
         .frame(minHeight: 220)
@@ -96,8 +98,7 @@ private struct StaffCanvas: View {
     private func drawNote(in context: inout GraphicsContext,
                           at point: CGPoint,
                           diatonicStep: Int,
-                          spacing: CGFloat,
-                          topY: CGFloat) {
+                          spacing: CGFloat) {
         let headWidth = spacing * 0.42
         let headHeight = spacing * 0.30
 
@@ -117,9 +118,10 @@ private struct StaffCanvas: View {
             context.stroke(ledger, with: .color(.primary), lineWidth: 1.5)
         }
 
-        // Stem: up for notes below the middle line, down on or above it.
-        let middleLineY = topY + spacing * 2
-        let stemUp = point.y > middleLineY
+        // Stem: up for notes below the middle line (B4 = step 4), down on or
+        // above it. Compared by step, not by y: the two y values for the
+        // middle line are computed differently and can differ by rounding.
+        let stemUp = diatonicStep < 4
         let stemLength = spacing * 3.5
         var stem = Path()
         if stemUp {

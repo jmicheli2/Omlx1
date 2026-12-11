@@ -86,21 +86,29 @@ final class RecordingModel {
     func reload() async {
         reloadGeneration += 1
         let generation = reloadGeneration
-        let fm = FileManager.default
-        guard let urls = try? fm.contentsOfDirectory(at: recordingsDirectory,
-                                                     includingPropertiesForKeys: [.creationDateKey],
-                                                     options: [.skipsHiddenFiles]) else {
-            if generation == reloadGeneration { recordings = [] }
-            return
-        }
+        let directory = recordingsDirectory
+        // List the directory and read creation dates off the main actor,
+        // matching MovieModel.reload().
+        let entries: [(url: URL, createdAt: Date)] = await Task.detached(priority: .userInitiated) {
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.creationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            return urls
+                .filter { $0.pathExtension.lowercased() == "m4a" }
+                .map { url in
+                    let created = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+                    return (url, created ?? .distantPast)
+                }
+        }.value
         var loaded: [Recording] = []
-        for url in urls where url.pathExtension.lowercased() == "m4a" {
-            let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) ?? UUID()
-            let resource = try? url.resourceValues(forKeys: [.creationDateKey])
+        for entry in entries {
+            let id = UUID(uuidString: entry.url.deletingPathExtension().lastPathComponent) ?? UUID()
             loaded.append(Recording(id: id,
-                                    url: url,
-                                    createdAt: resource?.creationDate ?? .distantPast,
-                                    duration: await duration(of: url)))
+                                    url: entry.url,
+                                    createdAt: entry.createdAt,
+                                    duration: await duration(of: entry.url)))
         }
         guard generation == reloadGeneration else { return }
         recordings = loaded.sorted { $0.createdAt > $1.createdAt }

@@ -15,8 +15,9 @@ struct ContentView: View {
         Group {
             if horizontalSizeClass == .compact {
                 // iPhone: NavigationSplitView collapses to a sidebar-only stack
-                // and the detail column is unreachable, so the demo gets its
-                // own navigation entry point in the list instead.
+                // and the detail column is unreachable, which is why the demo
+                // also has its own entry in the list (shown on iPad as well,
+                // where the detail column shows the demo by default).
                 NavigationStack {
                     sidebar
                 }
