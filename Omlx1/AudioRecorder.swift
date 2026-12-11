@@ -111,16 +111,7 @@ final class AudioRecorder {
 
     /// Request microphone permission.
     func requestPermission() async -> Bool {
-        // AVAudioApplication is iOS 17+; fall back to the legacy API otherwise.
-        if #available(iOS 17.0, *) {
-            return await AVAudioApplication.requestRecordPermission()
-        } else {
-            return await withCheckedContinuation { continuation in
-                AVAudioApplication.requestRecordPermission { granted in
-                    continuation.resume(returning: granted)
-                }
-            }
-        }
+        await AVAudioApplication.requestRecordPermission()
     }
 
     /// Start recording to a new file inside `directory`.

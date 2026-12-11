@@ -2,7 +2,9 @@
 //  VoiceMemosView.swift
 //  Omlx1
 //
-//  Voice Memos: record audio from the microphone, play back and delete memos.
+//  Voice Memos: record audio, play back, delete, and share recordings.
+//  A standalone demo reachable from the app sidebar, kept separate from
+//  the main document experience.
 //
 
 import SwiftUI
@@ -18,7 +20,7 @@ struct VoiceMemosView: View {
             }
 
             Section("Recordings") {
-                if model.recordings.isEmpty && model.state != .recording {
+                if model.recordings.isEmpty && model.state == .idle {
                     Text("No recordings yet. Tap the button to record one.")
                         .foregroundStyle(.secondary)
                 } else {
@@ -29,9 +31,12 @@ struct VoiceMemosView: View {
                                      onDelete: { Task { await model.delete(recording) } })
                     }
                     .onDelete { indexes in
+                        // Map indexes to model objects before awaiting, so a
+                        // mutation during the delete cannot shift the array.
+                        let toDelete = indexes.map { model.recordings[$0] }
                         Task {
-                            for index in indexes {
-                                await model.delete(model.recordings[index])
+                            for recording in toDelete {
+                                await model.delete(recording)
                             }
                         }
                     }
@@ -39,6 +44,8 @@ struct VoiceMemosView: View {
             }
         }
         .navigationTitle("Voice Memos")
+        .task { await model.reload() }
+        .onDisappear { Task { await model.stopAll() } }
         .toolbar {
             if case .recording = model.state {
                 ToolbarItem(placement: .status) {
@@ -53,41 +60,39 @@ struct VoiceMemosView: View {
         } message: {
             Text("Enable microphone access for Omlx1 in Settings to record.")
         }
+        .alert("Recording Failed", isPresented: $model.setupFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The microphone could not be set up. Try again, or restart the app.")
+        }
     }
 
-    /// Compact list row with a circular SF Symbol icon, matching the
-    /// sidebar's row style (tinted icon + title/caption).
+    /// Record/stop button, disabled while the recorder transitions (so a
+    /// double-tap cannot start two recordings) and during playback.
     private var recordButton: some View {
         Button {
             Task { await model.toggleRecording() }
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: model.state == .recording ? "stop.circle.fill" : "mic.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(model.state == .recording ? .red : .blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.state == .recording ? "Stop Recording" : "Record a Memo")
-                    Text(model.state == .recording ? "Tap to stop and save" : "Tap to start recording")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+            if case .recording = model.state {
+                Label(stopTitle, systemImage: "stop.circle.fill")
+                    .foregroundStyle(.red)
+            } else {
+                Label("New Voice Memo", systemImage: "mic.circle.fill")
             }
-            .padding(.vertical, 4)
         }
-        .buttonStyle(.plain)
-        .disabled(isPlaying)
+        .buttonStyle(.borderedProminent)
+        .tint(model.state == .recording ? .secondary : Color.pink)
+        .disabled(model.state != .idle && model.state != .recording)
     }
 
-    /// Elapsed recording time as mm:ss for the toolbar.
+    private var stopTitle: String {
+        "Stop (\(elapsedText))"
+    }
+
+    /// Elapsed recording time as mm:ss.
     private var elapsedText: String {
-        let total = Int(model.elapsedRecordingTime)
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-
-    private var isPlaying: Bool {
-        if case .playing = model.state { return true }
-        return false
+        Duration.seconds(Int(model.elapsedRecordingTime))
+            .formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2)))
     }
 }
 

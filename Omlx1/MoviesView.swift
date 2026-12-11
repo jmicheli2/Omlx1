@@ -19,7 +19,7 @@ struct MoviesView: View {
             }
 
             Section("Movies") {
-                if model.movies.isEmpty && model.state != .recording {
+                if model.movies.isEmpty && model.state == .idle {
                     Text("No movies yet. Tap the button to record one.")
                         .foregroundStyle(.secondary)
                 } else {
@@ -34,9 +34,12 @@ struct MoviesView: View {
                         }
                     }
                     .onDelete { indexes in
+                        // Map indexes to model objects before awaiting, so a
+                        // mutation during the delete cannot shift the array.
+                        let toDelete = indexes.map { model.movies[$0] }
                         Task {
-                            for index in indexes {
-                                await model.delete(model.movies[index])
+                            for movie in toDelete {
+                                await model.delete(movie)
                             }
                         }
                     }
@@ -44,6 +47,8 @@ struct MoviesView: View {
             }
         }
         .navigationTitle("Movies")
+        .task { await model.reload() }
+        .onDisappear { Task { await model.stopAll() } }
         .toolbar {
             if case .recording = model.state {
                 ToolbarItem(placement: .status) {
@@ -57,6 +62,11 @@ struct MoviesView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Enable camera access for Omlx1 in Settings to record movies.")
+        }
+        .alert("Recording Failed", isPresented: $model.setupFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The camera could not be set up. Try again, or restart the app.")
         }
     }
 
@@ -75,39 +85,32 @@ struct MoviesView: View {
         .listRowBackground(Color.clear)
     }
 
-    /// Compact list row with a circular SF Symbol icon, matching the
-    /// sidebar's row style (tinted icon + title/caption).
+    /// Record/stop button, disabled while the recorder transitions (so a
+    /// double-tap cannot start two recordings) and during playback.
     private var recordButton: some View {
         Button {
             model.toggleRecording()
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: model.state == .recording ? "stop.circle.fill" : "video.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(model.state == .recording ? .red : .orange)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.state == .recording ? "Stop Recording" : "Record a Movie")
-                    Text(model.state == .recording ? "Tap to stop and save" : "Tap to start recording")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+            if model.state == .recording {
+                Label(stopTitle, systemImage: "stop.circle.fill")
+                    .foregroundStyle(.red)
+            } else {
+                Label("Record a movie", systemImage: "video.badge.plus")
             }
-            .padding(.vertical, 4)
         }
-        .buttonStyle(.plain)
-        .disabled(isPlaying)
+        .buttonStyle(.borderedProminent)
+        .tint(model.state == .recording ? .secondary : .accentColor)
+        .disabled(model.state != .idle && model.state != .recording)
     }
 
-    /// Elapsed recording time as mm:ss for the toolbar.
+    private var stopTitle: String {
+        "Stop (\(elapsedText))"
+    }
+
+    /// Elapsed recording time as mm:ss.
     private var elapsedText: String {
-        let total = Int(model.elapsedRecordingTime)
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-
-    private var isPlaying: Bool {
-        if case .playing = model.state { return true }
-        return false
+        Duration.seconds(Int(model.elapsedRecordingTime))
+            .formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2)))
     }
 }
 

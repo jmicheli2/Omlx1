@@ -18,10 +18,7 @@ struct Recording: Identifiable, Hashable, Sendable {
 
     /// Pretty name for the file: "Memo Dec 6, 2026 at 14:03".
     var displayName: String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return "Memo \(formatter.string(from: createdAt))"
+        "Memo \(createdAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
     var formattedDuration: String {

@@ -12,7 +12,9 @@ import Observation
 /// State of the movie record/play feature.
 enum MovieState: Equatable {
     case idle
+    case starting
     case recording
+    case stopping
     case playing(UUID)
 }
 
@@ -30,6 +32,10 @@ final class MovieModel {
     /// Set when camera permission is denied, to drive an alert.
     var permissionDenied = false
 
+    /// Set when recording could not be set up for a reason other than
+    /// permission (e.g. configuration failure), to drive a separate alert.
+    var setupFailed = false
+
     /// Elapsed recording time while `state == .recording`.
     private(set) var elapsedRecordingTime: TimeInterval = 0
 
@@ -44,26 +50,28 @@ final class MovieModel {
 
     private var timer: Timer?
 
-    init() {
-        // End-of-playback notification drives the state back to idle.
-        NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.didPlayToEndTimeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handlePlaybackFinished()
-            }
-        }
-        Task {
-            await reload()
-        }
-    }
+    /// Set by `stopAll()` while a recording is still starting, so it is
+    /// stopped as soon as it begins instead of running with no screen.
+    private var stopWhenStarted = false
+
+    /// Bumped on every `reload()`; a scan that finishes after a newer one
+    /// started is discarded so it cannot overwrite a fresher list.
+    private var reloadGeneration = 0
+
+    /// Token for the end-of-playback observer of the item currently being
+    /// played. Registered per item in `play(_:)`, so only that item's
+    /// notification can drive the state back to idle. The closure captures
+    /// `self` weakly, so a model that goes away mid-playback leaves at
+    /// worst a no-op token; no deinit cleanup is needed.
+    private var playbackObserver: NSObjectProtocol?
 
     // MARK: - List management
 
-    /// Rebuild the list by scanning the Movies directory.
+    /// Rebuild the list by scanning the Movies directory. Called from the
+    /// view's `.task` rather than `init`, so creating a model is cheap.
     func reload() async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
         let directory = moviesDirectory
         let urls: [URL] = await Task.detached(priority: .userInitiated) {
             let contents = (try? FileManager.default.contentsOfDirectory(
@@ -83,8 +91,12 @@ final class MovieModel {
         for url in sorted {
             let created = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
             let duration = await Self.duration(of: url)
-            built.append(Movie(id: UUID(), url: url, createdAt: created, duration: duration))
+            // Reuse the UUID encoded in the filename so identity is stable
+            // across reloads; fall back to a fresh UUID for older files.
+            let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) ?? UUID()
+            built.append(Movie(id: id, url: url, createdAt: created, duration: duration))
         }
+        guard generation == reloadGeneration else { return }
         movies = built
     }
 
@@ -100,23 +112,47 @@ final class MovieModel {
     // MARK: - Recording
 
     /// Toggle recording: starts if idle, stops if recording.
+    ///
+    /// The state flips to `.starting`/`.stopping` synchronously before any
+    /// Task is spawned, so a double-tap during the async transition is
+    /// ignored instead of starting a second recording.
     func toggleRecording() {
         switch state {
         case .idle:
+            state = .starting
             Task {
                 await startRecording()
             }
         case .recording:
+            state = .stopping
             Task {
                 await finishRecording()
             }
+        case .starting, .stopping, .playing:
+            break
+        }
+    }
+
+    /// Stop whatever is running: an in-progress recording is saved and
+    /// playback is stopped. Called when the screen goes away so the camera
+    /// or video does not keep running without controls on screen.
+    func stopAll() async {
+        switch state {
+        case .recording:
+            state = .stopping
+            await finishRecording()
+        case .starting:
+            stopWhenStarted = true
         case .playing:
+            stopPlayback()
+        case .idle, .stopping:
             break
         }
     }
 
     private func startRecording() async {
         permissionDenied = false
+        stopWhenStarted = false
 
         let granted = await Task.detached(priority: .userInitiated) {
             await MovieRecorder.requestPermission()
@@ -124,29 +160,35 @@ final class MovieModel {
 
         guard granted else {
             permissionDenied = true
+            state = .idle
             return
         }
 
         do {
             _ = try await recorder.startRecording(in: moviesDirectory)
+            if stopWhenStarted {
+                stopWhenStarted = false
+                state = .stopping
+                await finishRecording()
+                return
+            }
             state = .recording
             elapsedRecordingTime = 0
             startTimer()
         } catch {
-            permissionDenied = true
+            setupFailed = true
+            state = .idle
         }
     }
 
     private func finishRecording() async {
         stopTimer()
-        guard let url = await recorder.stopRecording() else {
-            state = .idle
-            return
+        // Rescan rather than insert locally: reload() supersedes any scan
+        // still in flight, so the new movie cannot be dropped by a stale one.
+        if await recorder.stopRecording() != nil {
+            await reload()
         }
         state = .idle
-        let duration = await Self.duration(of: url)
-        let movie = Movie(id: UUID(), url: url, createdAt: Date(), duration: duration)
-        movies.insert(movie, at: 0)
     }
 
     private func startTimer() {
@@ -169,7 +211,9 @@ final class MovieModel {
 
     /// Toggle playback: starts if idle/playing another movie, stops if playing this one.
     func play(_ movie: Movie) {
-        guard state != .recording else { return }
+        guard state != .recording,
+              state != .starting,
+              state != .stopping else { return }
 
         if case .playing(let id) = state, id == movie.id {
             stopPlayback()
@@ -177,30 +221,59 @@ final class MovieModel {
         }
 
         player.pause()
-        player.replaceCurrentItem(with: AVPlayerItem(url: movie.url))
+        removePlaybackObserver()
+        let item = AVPlayerItem(url: movie.url)
+        // End-of-playback notification drives the state back to idle,
+        // but only for the item actually being played.
+        playbackObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handlePlaybackFinished()
+            }
+        }
+        player.replaceCurrentItem(with: item)
         player.play()
         state = .playing(movie.id)
     }
 
     func stopPlayback() {
+        removePlaybackObserver()
         player.pause()
         player.replaceCurrentItem(with: nil)
         state = .idle
     }
 
     private func handlePlaybackFinished() {
+        removePlaybackObserver()
         player.pause()
         player.replaceCurrentItem(with: nil)
         state = .idle
     }
 
+    /// Remove the current item's end-of-playback observer, if any.
+    private func removePlaybackObserver() {
+        if let playbackObserver {
+            NotificationCenter.default.removeObserver(playbackObserver)
+            self.playbackObserver = nil
+        }
+    }
+
     // MARK: - Deletion
 
     func delete(_ movie: Movie) async {
+        switch state {
+        case .recording, .starting, .stopping:
+            return
+        case .idle, .playing:
+            break
+        }
         if case .playing(let id) = state, id == movie.id {
             stopPlayback()
         }
         try? FileManager.default.removeItem(at: movie.url)
-        movies.removeAll { $0.id == movie.id }
+        await reload()
     }
 }

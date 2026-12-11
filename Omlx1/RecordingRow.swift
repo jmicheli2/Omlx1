@@ -2,11 +2,13 @@
 //  RecordingRow.swift
 //  Omlx1
 //
-//  A single memo row: name, duration, play/stop toggle, delete.
+//  A single memo row: play/stop toggle, name, duration, share/delete menu.
 //
 
 import SwiftUI
 
+/// Compact list row with a circular SF Symbol icon, matching the
+/// sidebar's row style (tinted icon + title/caption).
 struct RecordingRow: View {
     let recording: Recording
     let isPlaying: Bool
@@ -14,27 +16,35 @@ struct RecordingRow: View {
     let onDelete: () -> Void
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(recording.displayName)
-                    .font(.body)
-                Text(recording.formattedDuration)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
+        HStack(spacing: 12) {
             Button(action: onPlay) {
                 Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(isPlaying ? .red : .blue)
+                    .font(.system(size: 30))
+                    .foregroundStyle(isPlaying ? Color.red : Color.accentColor)
             }
-            .buttonStyle(.borderless)
-            Button(role: .destructive, action: onDelete) {
-                Image(systemName: "trash")
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(recording.displayName)
+                Text(recording.formattedDuration)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
+
+            Spacer()
+
+            Menu {
+                ShareLink(item: recording.url)
+                Button(role: .destructive, action: onDelete) {
+                    Label("Delete", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.secondary)
+            }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }
 

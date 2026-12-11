@@ -8,6 +8,18 @@
 import AVFoundation
 import Foundation
 
+/// Errors surfaced by playback.
+enum PlaybackError: LocalizedError {
+    case playbackFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .playbackFailed:
+            return "Could not play the recording."
+        }
+    }
+}
+
 /// Owns the AVAudioPlayer instance off the main actor.
 ///
 /// `AVAudioPlayer(contentsOf:)`, `prepareToPlay()`, and `play()`/`stop()`
@@ -35,7 +47,7 @@ private final class PlayerEngine: @unchecked Sendable {
                     newPlayer.delegate = delegate
                     newPlayer.prepareToPlay()
                     guard newPlayer.play() else {
-                        throw RecordingError.configurationFailed
+                        throw PlaybackError.playbackFailed
                     }
                     self.player = newPlayer
                     continuation.resume()
@@ -55,6 +67,18 @@ private final class PlayerEngine: @unchecked Sendable {
                 self.player = nil
                 AudioSessionControl.deactivate()
                 continuation.resume()
+            }
+        }
+    }
+
+    /// True if `player` is still the engine's current player. Runs on
+    /// the queue, serialized with every player mutation, so a finish
+    /// callback can tell whether it is stale (from a player that a
+    /// later `start` already replaced).
+    func isCurrent(_ player: AVAudioPlayer) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                continuation.resume(returning: self.player === player)
             }
         }
     }
@@ -117,6 +141,9 @@ final class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
+            // Ignore callbacks from a player that a later play() already
+            // replaced; otherwise a late finish would cut off the new memo.
+            guard await self.engine.isCurrent(player) else { return }
             self.playing = false
             await self.engine.clear()
             self.onFinish?()

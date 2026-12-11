@@ -6,12 +6,9 @@
 //
 
 import SwiftUI
-import SwiftData
 
 struct ContentView: View {
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Query private var items: [Item]
     @State private var coordinator = WorkCoordinator()
 
     var body: some View {
@@ -52,8 +49,6 @@ struct ContentView: View {
                     }
                 }
 
-                // On compact width there is no detail column, so the demo
-                // gets its own entry point in the list.
                 NavigationLink {
                     concurrencyDemo
                 } label: {
@@ -103,41 +98,9 @@ struct ContentView: View {
                 }
             }
 
-            Section("Saved Items") {
-                if items.isEmpty {
-                    Text("Nothing saved yet. Tap + to add an item.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(items) { item in
-                        NavigationLink {
-                            itemDetail(item)
-                        } label: {
-                            Label(item.timestamp.formatted(date: .abbreviated, time: .shortened),
-                                  systemImage: "clock")
-                        }
-                    }
-                    .onDelete(perform: deleteItems)
-                }
-            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Omlx1")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                EditButton()
-            }
-            ToolbarItem {
-                Button(action: addItem) {
-                    Label("Add Item", systemImage: "plus")
-                }
-            }
-        }
-    }
-
-    private func itemDetail(_ item: Item) -> some View {
-        Text("Item saved at \(item.timestamp.formatted(date: .abbreviated, time: .standard))")
-            .navigationTitle("Item")
     }
 
     // MARK: - Swift 6 strict-concurrency demo
@@ -223,23 +186,8 @@ struct ContentView: View {
         }
     }
 
-    private func addItem() {
-        withAnimation {
-            let newItem = Item(timestamp: Date())
-            modelContext.insert(newItem)
-        }
-    }
-
-    private func deleteItems(offsets: IndexSet) {
-        withAnimation {
-            for index in offsets {
-                modelContext.delete(items[index])
-            }
-        }
-    }
 }
 
 #Preview {
     ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
 }

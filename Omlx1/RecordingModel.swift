@@ -12,7 +12,9 @@ import Observation
 /// State of the record/play feature.
 enum RecordingState: Equatable {
     case idle
+    case starting
     case recording
+    case stopping
     case playing(UUID)
 }
 
@@ -30,6 +32,11 @@ final class RecordingModel {
     /// Set when microphone permission is denied, to drive an alert.
     var permissionDenied = false
 
+    /// Set when the recorder failed to start for a reason other than
+    /// permission denial (e.g. session configuration failure), so the UI
+    /// can show an accurate alert instead of blaming permissions.
+    var setupFailed = false
+
     /// Elapsed recording time while `state == .recording`.
     private(set) var elapsedRecordingTime: TimeInterval = 0
 
@@ -42,6 +49,14 @@ final class RecordingModel {
     private var elapsedTimer: Timer?
     private var levelTimer: Timer?
 
+    /// Set by `stopAll()` while a recording is still starting, so it is
+    /// stopped as soon as it begins instead of running with no screen.
+    private var stopWhenStarted = false
+
+    /// Bumped on every `reload()`; a scan that finishes after a newer one
+    /// started is discarded so it cannot overwrite a fresher list.
+    private var reloadGeneration = 0
+
     var playerIsPlaying: Bool {
         player.isPlaying
     }
@@ -53,29 +68,29 @@ final class RecordingModel {
 
     init() {
         player.onFinish = { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                if case .playing = self.state {
-                    self.state = .idle
-                }
+            guard let self else { return }
+            if case .playing = self.state {
+                self.state = .idle
             }
         }
-        Task { await reload() }
     }
 
     // MARK: - Loading
 
-    /// Rebuild the list by scanning the Recordings directory.
+    /// Rebuild the list by scanning the Recordings directory. Called from
+    /// the view's `.task` rather than `init`, so creating a model is cheap.
     ///
     /// Async because durations are loaded from `AVURLAsset` with
     /// `load(.duration)`; touching `asset.duration` synchronously is
     /// deprecated and can block while metadata is fetched.
     func reload() async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(at: recordingsDirectory,
                                                      includingPropertiesForKeys: [.creationDateKey],
                                                      options: [.skipsHiddenFiles]) else {
-            recordings = []
+            if generation == reloadGeneration { recordings = [] }
             return
         }
         var loaded: [Recording] = []
@@ -87,6 +102,7 @@ final class RecordingModel {
                                     createdAt: resource?.creationDate ?? .distantPast,
                                     duration: await duration(of: url)))
         }
+        guard generation == reloadGeneration else { return }
         recordings = loaded.sorted { $0.createdAt > $1.createdAt }
     }
 
@@ -100,32 +116,65 @@ final class RecordingModel {
 
     // MARK: - Recording
 
+    /// Toggle recording: starts if idle, stops if recording.
+    ///
+    /// The state flips to `.starting`/`.stopping` synchronously before the
+    /// first await, so a double-tap during the async transition is ignored
+    /// instead of starting a second recording.
     func toggleRecording() async {
         switch state {
         case .recording:
+            state = .stopping
             await finishRecording()
         case .idle:
+            state = .starting
             await startRecording()
+        case .starting, .stopping, .playing:
+            break
+        }
+    }
+
+    /// Stop whatever is running: an in-progress recording is saved and
+    /// playback is stopped. Called when the screen goes away so nothing
+    /// keeps running without controls on screen.
+    func stopAll() async {
+        switch state {
+        case .recording:
+            state = .stopping
+            await finishRecording()
+        case .starting:
+            stopWhenStarted = true
         case .playing:
+            await stopPlayback()
+        case .idle, .stopping:
             break
         }
     }
 
     private func startRecording() async {
+        permissionDenied = false
+        stopWhenStarted = false
         let granted = await recorder.requestPermission()
         guard granted else {
             permissionDenied = true
+            state = .idle
             return
         }
-        permissionDenied = false
         do {
             _ = try await recorder.startRecording(in: recordingsDirectory)
+            if stopWhenStarted {
+                stopWhenStarted = false
+                state = .stopping
+                await finishRecording()
+                return
+            }
             state = .recording
             elapsedRecordingTime = 0
             startElapsedTimer()
             startLevelTimer()
         } catch {
-            permissionDenied = true
+            setupFailed = true
+            state = .idle
         }
     }
 
@@ -134,8 +183,7 @@ final class RecordingModel {
         levelTimer?.invalidate()
         elapsedTimer = nil
         levelTimer = nil
-        if let url = await recorder.stopRecording() {
-            _ = url
+        if await recorder.stopRecording() != nil {
             await reload()
         }
         state = .idle
@@ -169,7 +217,12 @@ final class RecordingModel {
             state = .idle
             return
         }
-        if state == .recording { return }
+        switch state {
+        case .recording, .starting, .stopping:
+            return
+        case .idle, .playing:
+            break
+        }
         do {
             try await player.play(url: recording.url)
             state = .playing(recording.id)
@@ -186,7 +239,12 @@ final class RecordingModel {
     // MARK: - Deletion
 
     func delete(_ recording: Recording) async {
-        if state == .recording { return }
+        switch state {
+        case .recording, .starting, .stopping:
+            return
+        case .idle, .playing:
+            break
+        }
         if case .playing(let id) = state, id == recording.id {
             await stopPlayback()
         }

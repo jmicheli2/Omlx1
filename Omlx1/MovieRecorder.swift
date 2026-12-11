@@ -39,6 +39,12 @@ private nonisolated final class MovieFileRecorderDelegate: NSObject,
     }
 
     func fileOutput(_ output: AVCaptureFileOutput,
+                    didStartRecordingTo fileURL: URL,
+                    from connections: [AVCaptureConnection]) {
+        engine?.recordingDidStart()
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput,
                     didFinishRecordingTo outputFileURL: URL,
                     from connections: [AVCaptureConnection],
                     error: (any Error)?) {
@@ -62,6 +68,9 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
     nonisolated(unsafe) private var fileOutput: AVCaptureMovieFileOutput?
     /// Strong reference: AVFoundation does not retain the recording delegate.
     nonisolated(unsafe) private var delegate: MovieFileRecorderDelegate?
+    /// The continuation parked by `start`, resumed once AVFoundation confirms
+    /// that recording actually began (via `didStartRecordingTo`).
+    nonisolated(unsafe) private var pendingStart: CheckedContinuation<Void, any Error>?
     /// The continuation parked by `stop`, resumed by the delegate callback.
     nonisolated(unsafe) private var pendingFinish: CheckedContinuation<URL?, any Error>?
 
@@ -121,13 +130,32 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
                     self.fileOutput = fileOutput
                     self.delegate = delegate
 
+                    // Park the continuation BEFORE starting: the delegate's
+                    // `didStartRecordingTo` callback can arrive as soon as
+                    // startRecording returns. `startRecording` is asynchronous
+                    // — the camera is not yet capturing when it returns — so
+                    // resuming here would let the caller show "recording"
+                    // state before recording actually began, and a quick stop
+                    // would race the still-async start and leave the camera
+                    // running.
+                    self.pendingStart = continuation
+
                     session.startRunning()
                     fileOutput.startRecording(to: url, recordingDelegate: delegate)
-                    continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
+        }
+    }
+
+    /// Called by the recording delegate once AVFoundation confirms that
+    /// recording began. Resumes the continuation parked by `start`.
+    func recordingDidStart() {
+        queue.async {
+            guard let continuation = self.pendingStart else { return }
+            self.pendingStart = nil
+            continuation.resume()
         }
     }
 
@@ -137,7 +165,24 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
     func stop() async throws -> URL? {
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL?, any Error>) in
             queue.async {
-                guard let output = self.fileOutput, output.isRecording else {
+                guard let output = self.fileOutput else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                guard output.isRecording else {
+                    // Recording never actually began (stop raced the
+                    // asynchronous startRecording). Tear the session down so
+                    // the camera does not keep recording behind the UI, and
+                    // fail the parked `start` so the caller never believes a
+                    // recording exists.
+                    let pending = self.pendingStart
+                    self.pendingStart = nil
+                    self.session?.stopRunning()
+                    self.session = nil
+                    self.fileOutput = nil
+                    self.delegate = nil
+                    AudioSessionControl.deactivate()
+                    pending?.resume(throwing: CancellationError())
                     continuation.resume(returning: nil)
                     return
                 }
@@ -163,7 +208,12 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
             AudioSessionControl.deactivate()
 
             guard let continuation else { return }
-            if let error {
+            // Some AVFoundation versions report a recording that was stopped
+            // cleanly as an error carrying AVErrorRecordingSuccessfullyFinishedKey
+            // = true; treat that as success, not failure.
+            let finishedOK = (error as NSError?)?
+                .userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool ?? false
+            if let error, !finishedOK {
                 continuation.resume(throwing: error)
             } else if let url {
                 continuation.resume(returning: url)

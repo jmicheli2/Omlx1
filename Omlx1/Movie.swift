@@ -18,10 +18,7 @@ struct Movie: Identifiable, Hashable, Sendable {
 
     /// Pretty name for the file: "Movie Dec 6, 2026 at 14:03".
     var displayName: String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return "Movie \(formatter.string(from: createdAt))"
+        "Movie \(createdAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
     var formattedDuration: String {

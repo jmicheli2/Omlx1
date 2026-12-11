@@ -11,14 +11,13 @@ import SwiftUI
 /// from the bottom staff line. In treble clef the lines bottom-to-top
 /// are E4, G4, B4, D5, F5, so the steps map as:
 /// A4 = 3 (2nd space), B4 = 4 (middle line), C5 = 5, D5 = 6 (4th line),
-/// E5 = 7, F5 = 8 (top line), G5 = 9 (one ledger line above).
+/// E5 = 7, F5 = 8 (top line), G5 = 9 (space above the top line), so a
+/// ledger line is needed only from A5 = 10 upward.
 private struct ScoredNote {
     let name: String
     let diatonicStep: Int
 }
 
-private let staffColor = Color.primary
-private let noteColor = Color.black
 
 /// A simple five-line music staff showing the notes A, B, C, D, E, F, G
 /// as an ascending scale in the treble clef, drawn with SwiftUI Canvas.
@@ -59,7 +58,7 @@ private struct StaffCanvas: View {
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: y))
                 path.addLine(to: CGPoint(x: size.width, y: y))
-                context.stroke(path, with: .color(staffColor), lineWidth: 1.5)
+                context.stroke(path, with: .color(.primary), lineWidth: 1.5)
             }
 
             // Treble clef glyph (U+1D11E), centered on the middle line.
@@ -78,6 +77,7 @@ private struct StaffCanvas: View {
                 let y = bottomY - CGFloat(note.diatonicStep) * half
                 drawNote(in: &context,
                          at: CGPoint(x: x, y: y),
+                         diatonicStep: note.diatonicStep,
                          spacing: spacing,
                          topY: topY)
 
@@ -95,6 +95,7 @@ private struct StaffCanvas: View {
 
     private func drawNote(in context: inout GraphicsContext,
                           at point: CGPoint,
+                          diatonicStep: Int,
                           spacing: CGFloat,
                           topY: CGFloat) {
         let headWidth = spacing * 0.42
@@ -105,20 +106,21 @@ private struct StaffCanvas: View {
                                           y: point.y - headHeight,
                                           width: headWidth * 2,
                                           height: headHeight * 2))
-        context.fill(head, with: .color(noteColor))
+        context.fill(head, with: .color(.primary))
 
-        // Ledger line for notes above the top staff line (G5).
-        if point.y < topY - 1 {
+        // Ledger line only for notes at or above A5 (diatonicStep 10);
+        // G5 sits in the space above the staff and needs none.
+        if diatonicStep >= 10 {
             var ledger = Path()
             ledger.move(to: CGPoint(x: point.x - headWidth * 1.6, y: point.y))
             ledger.addLine(to: CGPoint(x: point.x + headWidth * 1.6, y: point.y))
-            context.stroke(ledger, with: .color(staffColor), lineWidth: 1.5)
+            context.stroke(ledger, with: .color(.primary), lineWidth: 1.5)
         }
 
-        // Stem: up for notes on or below the middle line, down otherwise.
+        // Stem: up for notes below the middle line, down on or above it.
         let middleLineY = topY + spacing * 2
-        let stemUp = point.y >= middleLineY - 1
-        let stemLength = spacing * 2.5
+        let stemUp = point.y > middleLineY
+        let stemLength = spacing * 3.5
         var stem = Path()
         if stemUp {
             stem.move(to: CGPoint(x: point.x + headWidth, y: point.y))
@@ -127,7 +129,7 @@ private struct StaffCanvas: View {
             stem.move(to: CGPoint(x: point.x - headWidth, y: point.y))
             stem.addLine(to: CGPoint(x: point.x - headWidth, y: point.y + stemLength))
         }
-        context.stroke(stem, with: .color(noteColor), lineWidth: 2)
+        context.stroke(stem, with: .color(.primary), lineWidth: 2)
     }
 }
 
