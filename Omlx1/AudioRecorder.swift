@@ -141,7 +141,10 @@ private nonisolated final class RecorderEngine: @unchecked Sendable {
 
 /// AVAudioRecorder delegate that forwards unexpected finishes to the engine.
 private nonisolated final class AudioRecorderDelegate: NSObject,
-                                                      AVAudioRecorderDelegate {
+                                                      AVAudioRecorderDelegate,
+                                                      @unchecked Sendable {
+    // Only written in init, before the delegate is handed to AVAudioRecorder;
+    // subsequently read (weakly) from the recorder's callback thread.
     private weak var engine: RecorderEngine?
 
     init(engine: RecorderEngine) {
