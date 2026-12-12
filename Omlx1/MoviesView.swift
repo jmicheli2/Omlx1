@@ -27,8 +27,9 @@ struct MoviesView: View {
                                  analysis: model.analyses[movie.id],
                                  isAnalyzing: model.isAnalyzing(movie),
                                  analysisFailure: model.analysisFailures[movie.id],
+                                 isAnalysisExpanded: model.expandedAnalysisIDs.contains(movie.id),
                                  onPlay: { model.play(movie) },
-                                 onAnalyze: { model.analyze(movie) })
+                                 onToggleAnalysis: { model.toggleAnalysis(movie) })
                     }
                     .onDelete { indexes in
                         // Map indexes to model objects before awaiting, so a

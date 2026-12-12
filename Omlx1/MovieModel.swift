@@ -47,6 +47,9 @@ final class MovieModel {
     /// Per-movie analysis failure messages, keyed by movie id.
     private(set) var analysisFailures: [UUID: String] = [:]
 
+    /// Movies whose analysis text is currently expanded in the list.
+    private(set) var expandedAnalysisIDs: Set<UUID> = []
+
     /// Set when camera permission is denied, to drive an alert.
     var permissionDenied = false
 
@@ -432,6 +435,7 @@ final class MovieModel {
         analyses[movie.id] = nil
         analysisFailures[movie.id] = nil
         analyzingIDs.remove(movie.id)
+        expandedAnalysisIDs.remove(movie.id)
         await reload()
     }
 
@@ -464,6 +468,22 @@ final class MovieModel {
                 self?.analyses[movie.id] = analysis
             } catch {
                 self?.analysisFailures[movie.id] = error.localizedDescription
+            }
+        }
+    }
+
+    /// Show or hide the analysis text for `movie` in the list.
+    ///
+    /// Expanding a movie that has no stored analysis (and is not already
+    /// being analyzed) kicks off analysis, so the text appears as soon as
+    /// it finishes. The result itself always stays persisted on disk.
+    func toggleAnalysis(_ movie: Movie) {
+        if expandedAnalysisIDs.contains(movie.id) {
+            expandedAnalysisIDs.remove(movie.id)
+        } else {
+            expandedAnalysisIDs.insert(movie.id)
+            if analyses[movie.id] == nil && !analyzingIDs.contains(movie.id) {
+                analyze(movie)
             }
         }
     }

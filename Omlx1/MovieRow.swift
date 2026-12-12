@@ -16,8 +16,10 @@ struct MovieRow: View {
     var isAnalyzing: Bool = false
     /// Why the last analysis attempt failed, if it did.
     var analysisFailure: String?
+    /// Whether the analysis text is currently shown for this movie.
+    var isAnalysisExpanded: Bool = false
     let onPlay: () -> Void
-    let onAnalyze: () -> Void
+    let onToggleAnalysis: () -> Void
 
     var body: some View {
         // Same layout as `RecordingRow`: play on the left, actions on the
@@ -41,7 +43,7 @@ struct MovieRow: View {
 
                 Spacer()
 
-                analyzeButton
+                toggleButton
 
                 ShareLink(item: movie.url) {
                     Image(systemName: "square.and.arrow.up")
@@ -50,19 +52,24 @@ struct MovieRow: View {
                 .accessibilityLabel("Share movie")
             }
 
-            analysisSection
+            if isAnalysisExpanded {
+                analysisSection
+            }
         }
         .padding(.vertical, 2)
     }
 
-    /// Sparkles button that starts (or re-runs) on-device analysis.
-    private var analyzeButton: some View {
-        Button(action: onAnalyze) {
+    /// Sparkles button that toggles the analysis text; tapping it while
+    /// collapsed also starts analysis if none is stored yet.
+    private var toggleButton: some View {
+        Button(action: onToggleAnalysis) {
             Image(systemName: "sparkles")
+                .foregroundStyle(isAnalysisExpanded ? Color.accentColor : Color.primary)
         }
         .buttonStyle(.borderless)
-        .disabled(isAnalyzing)
-        .accessibilityLabel(analysis == nil ? "Analyze movie" : "Re-analyze movie")
+        .accessibilityLabel(isAnalysisExpanded
+                          ? "Hide analysis"
+                          : (analysis == nil ? "Analyze movie" : "Show analysis"))
     }
 
     /// Pending spinner, failure message, or the analysis summary below the row.
@@ -92,6 +99,10 @@ struct MovieRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        } else {
+            Text("No analysis yet.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -108,7 +119,8 @@ struct MovieRow: View {
                                          mood: "Playful",
                                          timeOfDay: "Afternoon",
                                          hasPeople: true),
+                 isAnalysisExpanded: true,
                  onPlay: {},
-                 onAnalyze: {})
+                 onToggleAnalysis: {})
     }
 }
