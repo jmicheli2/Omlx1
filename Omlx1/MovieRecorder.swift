@@ -268,6 +268,18 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
         }
     }
 
+    /// Release the playback audio session so other apps' audio resumes.
+    /// Runs on the recorder queue, so it is ordered after `preparePlayback`
+    /// and never deactivates a session a recording just configured.
+    func releasePlayback() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                AudioSessionControl.deactivate()
+                continuation.resume()
+            }
+        }
+    }
+
     /// Called by the recording delegate once AVFoundation confirms that
     /// recording began. Resumes the continuation parked by `start`.
     func recordingDidStart() {
@@ -441,6 +453,12 @@ final class MovieRecorder {
     /// Configure the audio session for movie playback, off the main thread.
     func preparePlayback() async {
         await engine.preparePlayback()
+    }
+
+    /// Release the playback audio session, off the main thread, so other
+    /// apps' audio is no longer interrupted.
+    func releasePlayback() async {
+        await engine.releasePlayback()
     }
 
     /// Stop recording and return the recorded file URL, if any.

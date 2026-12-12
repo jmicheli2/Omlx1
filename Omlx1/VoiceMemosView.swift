@@ -113,6 +113,9 @@ struct VoiceMemosView: View {
                 .monospacedDigit()
                 .accessibilityLabel("Elapsed time \(elapsedText)")
 
+            levelMeter
+                .accessibilityLabel("Microphone level")
+
             Button {
                 Task { await model.toggleRecording() }
             } label: {
@@ -137,6 +140,34 @@ struct VoiceMemosView: View {
         .padding(.vertical, 20)
         .background(.regularMaterial)
         .accessibilityElement(children: .contain)
+    }
+
+    /// Microphone level as a 0…1 bar fill, driven by the model's meter.
+    /// The raw level is dBFS with a silence floor around -160, but real
+    /// speech and music live between roughly -60 and 0 dB, so anything
+    /// below that floor reads as silence and the usable range is
+    /// compressed across the full width of the bar.
+    private var levelProgress: Double {
+        let floor: Float = -60
+        guard model.currentLevel > floor else { return 0 }
+        return min(1, Double((model.currentLevel - floor) / -floor))
+    }
+
+    /// Horizontal capsule meter that tracks the live input level. The
+    /// short animation smooths the timer's 10 Hz updates into a glide.
+    private var levelMeter: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.quaternary)
+                Capsule()
+                    .fill(.red.gradient)
+                    .frame(width: geo.size.width * levelProgress)
+            }
+        }
+        .frame(height: 6)
+        .frame(maxWidth: 220)
+        .animation(.linear(duration: 0.1), value: levelProgress)
     }
 
     /// Elapsed recording time as mm:ss.

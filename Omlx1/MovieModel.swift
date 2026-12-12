@@ -403,6 +403,11 @@ final class MovieModel {
         player.pause()
         player.replaceCurrentItem(with: nil)
         state = .idle
+        // Release the .playback session preparePlayback() activated, so other
+        // apps' audio resumes instead of staying interrupted. Every stop path
+        // funnels through here, so all cases are covered. Replays re-activate
+        // via preparePlayback(), and the recorder queue keeps ordering safe.
+        Task { await recorder.releasePlayback() }
     }
 
     private func handlePlaybackFinished() {

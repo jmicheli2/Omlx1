@@ -48,13 +48,12 @@ struct VideoAnalysis: Codable, Equatable, Sendable {
 
 /// Runs on-device video analysis with FoundationModels.
 ///
-/// A single shared instance holds the lazy language-model session; all
-/// methods are static-friendly so callers don't need to manage state.
+/// Each analysis creates its own language-model session, so concurrent
+/// analyses don't collide and history from one video never leaks into
+/// another's answers.
 @MainActor
 final class VideoAnalyzer {
     static let shared = VideoAnalyzer()
-
-    private var cachedSession: LanguageModelSession?
 
     private init() {}
 
@@ -103,15 +102,10 @@ final class VideoAnalyzer {
         Frames:
         """
 
-        let response = try await makeSession().respond(generating: VideoAnalysis.self) {
-            promptText
-            attachments
-        }
-        return response.content
-    }
-
-    private func makeSession() -> LanguageModelSession {
-        if let cachedSession { return cachedSession }
+        // A fresh session per video: sessions only handle one request at a
+        // time, and history must not carry over between analyses (it would
+        // leak earlier videos into later answers and eventually overflow
+        // the model's context window).
         let session = LanguageModelSession(
             model: SystemLanguageModel.default,
             instructions: Instructions("""
@@ -121,7 +115,11 @@ final class VideoAnalyzer {
             details. Keep the summary under 40 words.
             """)
         )
-        cachedSession = session
-        return session
+
+        let response = try await session.respond(generating: VideoAnalysis.self) {
+            promptText
+            attachments
+        }
+        return response.content
     }
 }
