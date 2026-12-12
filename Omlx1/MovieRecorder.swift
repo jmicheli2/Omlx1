@@ -23,6 +23,14 @@ enum MovieError: LocalizedError {
     }
 }
 
+extension AVCaptureDevice {
+    /// The camera used for movies. Shared by the recorder and the preview,
+    /// so both rotation coordinators track the same device.
+    nonisolated static var movieCamera: AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+    }
+}
+
 /// Receives the AVFoundation "recording finished" callback and forwards it
 /// to the engine that owns the session.
 ///
@@ -61,11 +69,25 @@ private nonisolated final class MovieFileRecorderDelegate: NSObject,
 /// file output to stop and parks the caller's continuation, and the
 /// delegate callback resumes it once AVFoundation has finished writing the
 /// file (guaranteeing the .mov is complete before the UI lists it).
+///
+/// The session is long-lived so a preview layer can attach to it: it runs
+/// while the viewfinder is on screen (`startPreview`/`stopPreview`) and
+/// while a recording is in progress. The camera input and file output are
+/// added once; the microphone is only attached for the duration of a
+/// recording, so merely looking at the viewfinder does not turn on the mic.
 private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.omlx1.movie.recorder",
                                       qos: .userInitiated)
-    nonisolated(unsafe) private var session: AVCaptureSession?
-    nonisolated(unsafe) private var fileOutput: AVCaptureMovieFileOutput?
+    /// Read from the main actor only to hand to `AVCaptureVideoPreviewLayer`;
+    /// all configuration and start/stop happen on `queue`.
+    let session = AVCaptureSession()
+    private let fileOutput = AVCaptureMovieFileOutput()
+    /// Whether the camera input and file output were added. Only touched on `queue`.
+    nonisolated(unsafe) private var isConfigured = false
+    /// Microphone input, attached only while recording. Only touched on `queue`.
+    nonisolated(unsafe) private var audioInput: AVCaptureDeviceInput?
+    /// Whether the viewfinder wants the session running. Only touched on `queue`.
+    nonisolated(unsafe) private var previewRequested = false
     /// Strong reference: AVFoundation does not retain the recording delegate.
     nonisolated(unsafe) private var delegate: MovieFileRecorderDelegate?
     /// The continuation parked by `start`, resumed once AVFoundation confirms
@@ -77,84 +99,157 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
     /// (phone call, backgrounding, disk error). Only touched on `queue`.
     nonisolated(unsafe) private var onUnexpectedFinish: (@Sendable (URL?) -> Void)?
 
+    init() {
+        // The app audio session is configured explicitly when recording;
+        // stop the capture session from reconfiguring it too.
+        session.automaticallyConfiguresApplicationAudioSession = false
+    }
+
     func setUnexpectedFinishHandler(_ handler: @escaping @Sendable (URL?) -> Void) {
         queue.async { self.onUnexpectedFinish = handler }
     }
 
-    /// Configure the session, activate the audio session, and start recording
-    /// to `url`. Runs entirely off-main.
-    func start(url: URL) async throws {
+    // MARK: - Session setup (queue only)
+
+    /// Add the camera input and file output, once. On failure the session is
+    /// emptied again so a later attempt starts from a clean slate.
+    private func configureIfNeeded() throws {
+        guard !isConfigured else { return }
+        // No startRunning happens inside this transaction, so `defer` is safe.
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        do {
+            session.sessionPreset = .high
+            guard let camera = AVCaptureDevice.movieCamera,
+                  let videoInput = try? AVCaptureDeviceInput(device: camera),
+                  session.canAddInput(videoInput) else {
+                throw MovieError.configurationFailed
+            }
+            session.addInput(videoInput)
+
+            guard session.canAddOutput(fileOutput) else {
+                throw MovieError.configurationFailed
+            }
+            session.addOutput(fileOutput)
+            isConfigured = true
+        } catch {
+            session.inputs.forEach { session.removeInput($0) }
+            session.outputs.forEach { session.removeOutput($0) }
+            throw error
+        }
+    }
+
+    /// Attach the microphone (optional; some devices lack one) and activate
+    /// the app audio session for recording.
+    private func attachMicrophone() throws {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        if audioInput == nil,
+           let microphone = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: microphone),
+           session.canAddInput(input) {
+            session.addInput(input)
+            audioInput = input
+        }
+        try AudioSessionControl.activate { audio in
+            try audio.setCategory(.playAndRecord,
+                                  mode: .default,
+                                  options: [.defaultToSpeaker])
+        }
+    }
+
+    /// Undo `attachMicrophone`: detach the mic and release the audio session.
+    private func releaseRecordingResources() {
+        if let audioInput {
+            session.beginConfiguration()
+            session.removeInput(audioInput)
+            session.commitConfiguration()
+            self.audioInput = nil
+        }
+        AudioSessionControl.deactivate()
+    }
+
+    /// Stop the session unless the viewfinder or a recording still needs it.
+    private func stopSessionIfIdle() {
+        guard !previewRequested,
+              !fileOutput.isRecording,
+              pendingStart == nil,
+              pendingFinish == nil,
+              session.isRunning else { return }
+        session.stopRunning()
+    }
+
+    // MARK: - Preview
+
+    /// Configure (if needed) and start the session for the viewfinder.
+    func startPreview() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             queue.async {
                 do {
-                    let session = AVCaptureSession()
-                    let fileOutput = AVCaptureMovieFileOutput()
-                    // The app audio session is configured explicitly below;
-                    // stop the capture session from reconfiguring it too.
-                    session.automaticallyConfiguresApplicationAudioSession = false
-
-                    // The configuration transaction must be fully committed
-                    // BEFORE startRunning: AVCaptureSession traps if it is
-                    // started between beginConfiguration and commitConfiguration.
-                    // A `defer` cannot be used here, because it would only run
-                    // after startRunning — hence the explicit commit on both
-                    // the success and failure paths.
-                    session.beginConfiguration()
-                    do {
-                        session.sessionPreset = .high
-
-                        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera,
-                                                                   for: .video,
-                                                                   position: .back),
-                              let videoInput = try? AVCaptureDeviceInput(device: camera),
-                              session.canAddInput(videoInput) else {
-                            throw MovieError.configurationFailed
-                        }
-                        session.addInput(videoInput)
-
-                        // Microphone is optional; some simulators/devices lack one.
-                        if let microphone = AVCaptureDevice.default(for: .audio),
-                           let audioInput = try? AVCaptureDeviceInput(device: microphone),
-                           session.canAddInput(audioInput) {
-                            session.addInput(audioInput)
-                        }
-
-                        guard session.canAddOutput(fileOutput) else {
-                            throw MovieError.configurationFailed
-                        }
-                        session.addOutput(fileOutput)
-
-                        try AudioSessionControl.activate { audio in
-                            try audio.setCategory(.playAndRecord,
-                                                  mode: .default,
-                                                  options: [.defaultToSpeaker])
-                        }
-                        session.commitConfiguration()
-                    } catch {
-                        session.commitConfiguration()
-                        throw error
+                    try self.configureIfNeeded()
+                    self.previewRequested = true
+                    if !self.session.isRunning {
+                        self.session.startRunning()
                     }
-
-                    let delegate = MovieFileRecorderDelegate(engine: self)
-                    self.session = session
-                    self.fileOutput = fileOutput
-                    self.delegate = delegate
-
-                    // Park the continuation BEFORE starting: the delegate's
-                    // `didStartRecordingTo` callback can arrive as soon as
-                    // startRecording returns. `startRecording` is asynchronous
-                    // — the camera is not yet capturing when it returns — so
-                    // resuming here would let the caller show "recording"
-                    // state before recording actually began, and a quick stop
-                    // would race the still-async start and leave the camera
-                    // running.
-                    self.pendingStart = continuation
-
-                    session.startRunning()
-                    fileOutput.startRecording(to: url, recordingDelegate: delegate)
+                    continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
                 }
+            }
+        }
+    }
+
+    /// The viewfinder went away. The session keeps running if a recording
+    /// is in progress; it is then stopped when the recording finishes.
+    func stopPreview() {
+        queue.async {
+            self.previewRequested = false
+            self.stopSessionIfIdle()
+        }
+    }
+
+    // MARK: - Recording
+
+    /// Attach the microphone, activate the audio session, and start
+    /// recording to `url`. Runs entirely off-main.
+    func start(url: URL, rotationAngle: CGFloat?) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                do {
+                    try self.configureIfNeeded()
+                    try self.attachMicrophone()
+                } catch {
+                    self.releaseRecordingResources()
+                    self.stopSessionIfIdle()
+                    continuation.resume(throwing: error)
+                    return
+                }
+
+                // Record upright: the angle is stored in the movie's track
+                // matrix, so it matches what the viewfinder showed.
+                if let rotationAngle,
+                   let connection = self.fileOutput.connection(with: .video),
+                   connection.isVideoRotationAngleSupported(rotationAngle) {
+                    connection.videoRotationAngle = rotationAngle
+                }
+
+                let delegate = MovieFileRecorderDelegate(engine: self)
+                self.delegate = delegate
+
+                // Park the continuation BEFORE starting: the delegate's
+                // `didStartRecordingTo` callback can arrive as soon as
+                // startRecording returns. `startRecording` is asynchronous
+                // — the camera is not yet capturing when it returns — so
+                // resuming here would let the caller show "recording"
+                // state before recording actually began, and a quick stop
+                // would race the still-async start and leave the camera
+                // running.
+                self.pendingStart = continuation
+
+                if !self.session.isRunning {
+                    self.session.startRunning()
+                }
+                self.fileOutput.startRecording(to: url, recordingDelegate: delegate)
             }
         }
     }
@@ -189,37 +284,34 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
     func stop() async throws -> URL? {
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL?, any Error>) in
             queue.async {
-                guard let output = self.fileOutput else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                guard output.isRecording else {
+                guard self.fileOutput.isRecording else {
                     // Recording never actually began (stop raced the
-                    // asynchronous startRecording). Tear the session down so
-                    // the camera does not keep recording behind the UI, and
-                    // fail the parked `start` so the caller never believes a
-                    // recording exists.
-                    let pending = self.pendingStart
-                    self.pendingStart = nil
-                    self.session?.stopRunning()
-                    self.session = nil
-                    self.fileOutput = nil
-                    self.delegate = nil
-                    AudioSessionControl.deactivate()
-                    pending?.resume(throwing: CancellationError())
+                    // asynchronous startRecording), or nothing was started.
+                    // Abort any pending start so the camera does not keep
+                    // recording behind the UI, and fail the parked `start`
+                    // so the caller never believes a recording exists.
+                    if let pending = self.pendingStart {
+                        self.pendingStart = nil
+                        self.fileOutput.stopRecording()
+                        self.delegate = nil
+                        self.releaseRecordingResources()
+                        self.stopSessionIfIdle()
+                        pending.resume(throwing: CancellationError())
+                    }
                     continuation.resume(returning: nil)
                     return
                 }
                 // Park the continuation BEFORE stopping: the delegate callback
                 // can arrive as soon as stopRecording returns.
                 self.pendingFinish = continuation
-                output.stopRecording()
+                self.fileOutput.stopRecording()
             }
         }
     }
 
     /// Called by the recording delegate once AVFoundation finished writing
-    /// the file. Tears down the session and resumes the parked caller.
+    /// the file. Releases the recording resources (the session itself keeps
+    /// running if the viewfinder is still on screen) and resumes the caller.
     func finish(error: (any Error)?, url: URL?) {
         queue.async {
             let continuation = self.pendingFinish
@@ -230,11 +322,9 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
             let pendingStart = self.pendingStart
             self.pendingStart = nil
 
-            self.session?.stopRunning()
-            self.session = nil
-            self.fileOutput = nil
             self.delegate = nil
-            AudioSessionControl.deactivate()
+            self.releaseRecordingResources()
+            self.stopSessionIfIdle()
 
             if let pendingStart {
                 pendingStart.resume(throwing: error ?? MovieError.configurationFailed)
@@ -273,9 +363,19 @@ private nonisolated final class MovieRecorderEngine: @unchecked Sendable {
 final class MovieRecorder {
     private let engine = MovieRecorderEngine()
 
+    /// Tracks device rotation so recordings are saved upright. Created
+    /// lazily (and only if a camera exists); it delivers updates on main.
+    private lazy var rotationCoordinator: AVCaptureDevice.RotationCoordinator? =
+        AVCaptureDevice.movieCamera.map {
+            AVCaptureDevice.RotationCoordinator(device: $0, previewLayer: nil)
+        }
+
     /// Called on the main actor when a recording ends on its own, without
     /// `stopRecording()` (phone call, backgrounding, disk error).
     var onUnexpectedStop: ((URL?) -> Void)?
+
+    /// The session a viewfinder's preview layer should display.
+    var captureSession: AVCaptureSession { engine.session }
 
     init() {
         engine.setUnexpectedFinishHandler { [weak self] url in
@@ -297,6 +397,22 @@ final class MovieRecorder {
         return true
     }
 
+    /// Request camera permission only, for the viewfinder. The microphone
+    /// is asked for when the first recording starts.
+    nonisolated static func requestCameraPermission() async -> Bool {
+        await AVCaptureDevice.requestAccess(for: .video)
+    }
+
+    /// Start the capture session for the viewfinder, off the main thread.
+    func startPreview() async throws {
+        try await engine.startPreview()
+    }
+
+    /// Stop the viewfinder's session (kept running while recording).
+    func stopPreview() {
+        engine.stopPreview()
+    }
+
     /// Start recording to a new .mov file inside `directory`.
     ///
     /// Async so permission checks, session configuration, and capture start
@@ -310,11 +426,12 @@ final class MovieRecorder {
         }
 
         let url = directory.appendingPathComponent(UUID().uuidString + ".mov")
+        let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
 
         do {
             // The continuation resumes only after recording actually started
             // on the engine queue, so the caller can safely transition state.
-            try await engine.start(url: url)
+            try await engine.start(url: url, rotationAngle: angle)
             return url
         } catch {
             throw MovieError.configurationFailed

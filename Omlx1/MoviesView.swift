@@ -4,6 +4,9 @@
 //
 //  Movies: record video from the camera, play back and delete movies.
 //
+//  The list is the base screen. Recording and playback each take over the
+//  whole screen in a full-screen cover, and return to the list when done.
+//
 
 import AVKit
 import SwiftUI
@@ -14,24 +17,14 @@ struct MoviesView: View {
 
     var body: some View {
         List {
-            Section {
-                recordButton
-            }
-
             Section("Movies") {
-                if model.movies.isEmpty && model.state == .idle {
-                    Text("No movies yet. Tap the button to record one.")
+                if model.movies.isEmpty {
+                    Text("No movies yet. Tap + to record one.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(model.movies) { movie in
-                        if model.state == .playing(movie.id) {
-                            playingRow(movie)
-                        } else {
-                            MovieRow(movie: movie,
-                                     isPlaying: false,
-                                     onPlay: { model.play(movie) },
-                                     onDelete: { Task { await model.delete(movie) } })
-                        }
+                        MovieRow(movie: movie,
+                                 onPlay: { model.play(movie) })
                     }
                     .onDelete { indexes in
                         // Map indexes to model objects before awaiting, so a
@@ -47,70 +40,181 @@ struct MoviesView: View {
             }
         }
         .navigationTitle("Movies")
-        .task { await model.reload() }
-        .onDisappear { Task { await model.stopAll() } }
         .toolbar {
-            if case .recording = model.state {
-                ToolbarItem(placement: .status) {
-                    Text(elapsedText)
-                        .monospacedDigit()
-                        .foregroundStyle(.red)
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    model.openCamera()
+                } label: {
+                    Label("Record a Movie", systemImage: "plus")
                 }
+                .disabled(model.state != .idle)
             }
         }
-        .alert("Camera Access", isPresented: $model.permissionDenied) {
+        .task { await model.reload() }
+        .onDisappear {
+            // Presenting a full-screen cover also makes the list disappear;
+            // only stop everything when the user actually left the screen.
+            guard !model.isCameraPresented, !model.isPlaying else { return }
+            Task { await model.stopAll() }
+        }
+        .fullScreenCover(isPresented: cameraPresented) {
+            MovieCameraView(model: model)
+        }
+        .fullScreenCover(isPresented: playerPresented) {
+            MoviePlayerView(model: model)
+        }
+    }
+
+    /// Drives the camera cover from the model; dismissing closes the camera.
+    private var cameraPresented: Binding<Bool> {
+        Binding(
+            get: { model.isCameraPresented },
+            set: { presented in
+                if !presented { Task { await model.closeCamera() } }
+            }
+        )
+    }
+
+    /// Drives the player cover from the model; dismissing stops playback.
+    private var playerPresented: Binding<Bool> {
+        Binding(
+            get: { model.isPlaying },
+            set: { presented in
+                if !presented { model.stopPlayback() }
+            }
+        )
+    }
+}
+
+/// Full-screen camera: live viewfinder, shutter button, and elapsed time.
+private struct MovieCameraView: View {
+    let model: MovieModel
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if model.previewStatus == .running || model.state == .recording {
+                CameraPreview(session: model.captureSession)
+                    .ignoresSafeArea()
+                    .accessibilityLabel("Camera viewfinder")
+            } else if model.previewStatus == .unavailable {
+                Label("Camera unavailable", systemImage: "video.slash")
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+
+            VStack {
+                topBar
+                Spacer()
+                shutterButton
+                    .padding(.bottom, 24)
+            }
+            .padding()
+        }
+        .statusBarHidden()
+        .task { await model.showPreview() }
+        .onDisappear { model.hidePreview() }
+        .alert("Camera Access", isPresented: Bindable(model).permissionDenied) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Enable camera access for Omlx1 in Settings to record movies.")
         }
-        .alert("Recording Failed", isPresented: $model.setupFailed) {
+        .alert("Recording Failed", isPresented: Bindable(model).setupFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("The camera could not be set up. Try again, or restart the app.")
         }
     }
 
-    /// Row being played: metadata on top, inline video player below.
-    private func playingRow(_ movie: Movie) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MovieRow(movie: movie,
-                     isPlaying: true,
-                     onPlay: { model.stopPlayback() },
-                     onDelete: { Task { await model.delete(movie) } })
-            VideoPlayer(player: model.player)
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+    private var topBar: some View {
+        HStack {
+            Button {
+                Task { await model.closeCamera() }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.black.opacity(0.4), in: Circle())
+            }
+            .accessibilityLabel(model.state == .recording ? "Stop and close" : "Close camera")
+            .disabled(model.state == .stopping)
+
+            Spacer()
+
+            if model.state == .recording {
+                Text(elapsedText)
+                    .monospacedDigit()
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.red, in: Capsule())
+            }
+
+            Spacer()
+
+            // Balances the close button so the timer stays centered.
+            Color.clear.frame(width: 44, height: 44)
         }
-        .padding(.vertical, 4)
-        .listRowBackground(Color.clear)
     }
 
-    /// Record/stop button, disabled while the recorder transitions (so a
-    /// double-tap cannot start two recordings) and during playback.
-    private var recordButton: some View {
-        Button {
+    /// Camera-style shutter: a red dot to start, a red square to stop.
+    /// Disabled while the recorder transitions, so a double-tap cannot
+    /// start two recordings.
+    private var shutterButton: some View {
+        let isRecording = model.state == .recording
+        return Button {
             model.toggleRecording()
         } label: {
-            if model.state == .recording {
-                Label(stopTitle, systemImage: "stop.circle.fill")
-                    .foregroundStyle(.red)
-            } else {
-                Label("Record a movie", systemImage: "video.badge.plus")
+            ZStack {
+                Circle()
+                    .strokeBorder(.white, lineWidth: 5)
+                    .frame(width: 78, height: 78)
+                RoundedRectangle(cornerRadius: isRecording ? 6 : 30)
+                    .fill(.red)
+                    .frame(width: isRecording ? 30 : 60, height: isRecording ? 30 : 60)
+                    .animation(.easeInOut(duration: 0.2), value: isRecording)
             }
         }
-        .buttonStyle(.borderedProminent)
-        .tint(model.state == .recording ? .secondary : .accentColor)
-        .disabled(model.state != .idle && model.state != .recording)
-    }
-
-    private var stopTitle: String {
-        "Stop (\(elapsedText))"
+        .buttonStyle(.plain)
+        .accessibilityLabel(isRecording ? "Stop recording" : "Start recording")
+        .disabled(model.state == .starting
+                  || model.state == .stopping
+                  || model.previewStatus == .unavailable)
     }
 
     /// Elapsed recording time as mm:ss.
     private var elapsedText: String {
         Duration.seconds(Int(model.elapsedRecordingTime))
             .formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2)))
+    }
+}
+
+/// Full-screen player for the movie being played.
+private struct MoviePlayerView: View {
+    let model: MovieModel
+
+    var body: some View {
+        // Done sits in its own bar above the video, inset from the top, so
+        // it neither hugs the screen edge nor overlaps the player's own
+        // top controls (Picture in Picture, volume).
+        VStack(spacing: 0) {
+            HStack {
+                Button("Done") {
+                    model.stopPlayback()
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            VideoPlayer(player: model.player)
+                .ignoresSafeArea(edges: .bottom)
+        }
+        .background(Color.black.ignoresSafeArea())
     }
 }
 

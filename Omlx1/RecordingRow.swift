@@ -2,7 +2,8 @@
 //  RecordingRow.swift
 //  Omlx1
 //
-//  A single memo row: play/stop toggle, name, duration, share/delete menu.
+//  A single memo row: play/stop toggle, name, duration, share.
+//  Deleting is done by swiping the row (the list's `onDelete`).
 //
 
 import SwiftUI
@@ -13,7 +14,6 @@ struct RecordingRow: View {
     let recording: Recording
     let isPlaying: Bool
     let onPlay: () -> Void
-    let onDelete: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -34,17 +34,11 @@ struct RecordingRow: View {
 
             Spacer()
 
-            Menu {
-                ShareLink(item: recording.url)
-                Button(role: .destructive, action: onDelete) {
-                    Label("Delete", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
+            ShareLink(item: recording.url) {
+                Image(systemName: "square.and.arrow.up")
             }
-            .accessibilityLabel("More options")
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Share recording")
         }
         .padding(.vertical, 2)
     }
@@ -57,7 +51,6 @@ struct RecordingRow: View {
                                           createdAt: .now,
                                           duration: 75),
                      isPlaying: false,
-                     onPlay: {},
-                     onDelete: {})
+                     onPlay: {})
     }
 }

@@ -18,6 +18,15 @@ enum MovieState: Equatable {
     case playing(UUID)
 }
 
+/// State of the camera viewfinder.
+enum PreviewStatus: Equatable {
+    /// Not running: starting up or off screen.
+    case stopped
+    case running
+    /// Permission denied or no camera (e.g. Simulator).
+    case unavailable
+}
+
 /// Central state for the Movies screen.
 ///
 /// The model owns the recorder wrapper and the AVPlayer, and persists
@@ -39,8 +48,27 @@ final class MovieModel {
     /// Elapsed recording time while `state == .recording`.
     private(set) var elapsedRecordingTime: TimeInterval = 0
 
-    /// Shared player hosted by the inline `VideoPlayer` in the list.
+    /// Shared player hosted by the full-screen `VideoPlayer`.
     let player = AVPlayer()
+
+    /// Whether the full-screen camera is shown. Set by `openCamera()`,
+    /// cleared when the camera is closed or a recording is saved.
+    private(set) var isCameraPresented = false
+
+    /// Whether a movie is playing (drives the full-screen player).
+    var isPlaying: Bool {
+        if case .playing = state { return true }
+        return false
+    }
+
+    /// State of the live camera viewfinder.
+    private(set) var previewStatus: PreviewStatus = .stopped
+
+    /// The capture session the viewfinder displays.
+    var captureSession: AVCaptureSession { recorder.captureSession }
+
+    /// Whether the screen showing the viewfinder is visible.
+    private var previewWanted = false
 
     private let recorder = MovieRecorder()
     private let moviesDirectory: URL = {
@@ -117,6 +145,74 @@ final class MovieModel {
         }.value
     }
 
+    // MARK: - Viewfinder
+
+    /// Show the full-screen camera. Ignored while anything else is running.
+    func openCamera() {
+        guard state == .idle else { return }
+        isCameraPresented = true
+    }
+
+    /// Close the full-screen camera, saving a recording in progress.
+    func closeCamera() async {
+        switch state {
+        case .recording:
+            state = .stopping
+            await finishRecording()
+        case .starting:
+            stopWhenStarted = true
+        case .idle, .stopping, .playing:
+            break
+        }
+        isCameraPresented = false
+    }
+
+    /// The camera screen appeared: start the viewfinder (asking for camera
+    /// permission the first time).
+    func showPreview() async {
+        previewWanted = true
+        await updatePreview()
+    }
+
+    /// The camera screen went away: stop the viewfinder. The session keeps
+    /// running until a recording still in progress has been saved.
+    func hidePreview() {
+        previewWanted = false
+        Task { await updatePreview() }
+    }
+
+    /// Run the viewfinder while the camera screen is visible, except during
+    /// playback (no point keeping the camera on while watching a movie).
+    private func updatePreview() async {
+        guard previewWanted && !isPlaying else {
+            if previewStatus == .running { previewStatus = .stopped }
+            recorder.stopPreview()
+            return
+        }
+        guard previewStatus != .running else { return }
+
+        let granted = await Task.detached(priority: .userInitiated) {
+            await MovieRecorder.requestCameraPermission()
+        }.value
+        guard granted else {
+            previewStatus = .unavailable
+            return
+        }
+
+        do {
+            try await recorder.startPreview()
+            // The screen may have gone away (or playback started) while the
+            // session was starting; if so, undo the start.
+            if previewWanted && !isPlaying {
+                previewStatus = .running
+            } else {
+                recorder.stopPreview()
+            }
+        } catch {
+            previewStatus = .unavailable
+        }
+    }
+
     // MARK: - Recording
 
     /// Toggle recording: starts if idle, stops if recording.
@@ -148,6 +244,8 @@ final class MovieModel {
     /// playback is stopped. Called when the screen goes away so the camera
     /// or video does not keep running without controls on screen.
     func stopAll() async {
+        previewWanted = false
+        await updatePreview()
         switch state {
         case .recording:
             state = .stopping
@@ -159,6 +257,7 @@ final class MovieModel {
         case .idle, .stopping:
             break
         }
+        isCameraPresented = false
     }
 
     private func startRecording() async {
@@ -199,6 +298,8 @@ final class MovieModel {
             await reload()
         }
         state = .idle
+        // A saved recording returns to the list.
+        isCameraPresented = false
     }
 
     /// The recorder stopped on its own (phone call, backgrounding, disk
@@ -209,6 +310,7 @@ final class MovieModel {
         guard state == .recording else { return }
         stopTimer()
         state = .idle
+        isCameraPresented = false
         Task { await reload() }
     }
 

@@ -15,20 +15,15 @@ struct VoiceMemosView: View {
 
     var body: some View {
         List {
-            Section {
-                recordButton
-            }
-
             Section("Recordings") {
                 if model.recordings.isEmpty && model.state == .idle {
-                    Text("No recordings yet. Tap the button to record one.")
+                    Text("No recordings yet. Tap + to record one.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(model.recordings) { recording in
                         RecordingRow(recording: recording,
                                      isPlaying: model.state == .playing(recording.id),
-                                     onPlay: { Task { await model.play(recording) } },
-                                     onDelete: { Task { await model.delete(recording) } })
+                                     onPlay: { Task { await model.play(recording) } })
                     }
                     .onDelete { indexes in
                         // Map indexes to model objects before awaiting, so a
@@ -47,14 +42,26 @@ struct VoiceMemosView: View {
         .task { await model.reload() }
         .onDisappear { Task { await model.stopAll() } }
         .toolbar {
-            if case .recording = model.state {
-                ToolbarItem(placement: .status) {
-                    Text(elapsedText)
-                        .monospacedDigit()
-                        .foregroundStyle(.red)
+            // Hidden while recording: the panel below owns the stop button,
+            // so there is a single, obvious control.
+            if !isRecordingActive {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await model.toggleRecording() }
+                    } label: {
+                        Label("New Voice Memo", systemImage: "plus")
+                    }
+                    .disabled(model.state != .idle)
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if isRecordingActive {
+                recordingPanel
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: isRecordingActive)
         .alert("Microphone Access", isPresented: $model.permissionDenied) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -67,31 +74,77 @@ struct VoiceMemosView: View {
         }
     }
 
-    /// Record/stop button, disabled while the recorder transitions (so a
-    /// double-tap cannot start two recordings) and during playback.
-    private var recordButton: some View {
-        Button {
-            Task { await model.toggleRecording() }
-        } label: {
-            if case .recording = model.state {
-                Label(stopTitle, systemImage: "stop.circle.fill")
-                    .foregroundStyle(.red)
-            } else {
-                Label("New Voice Memo", systemImage: "mic.circle.fill")
-            }
+    /// True from the moment recording is requested until it is saved.
+    private var isRecordingActive: Bool {
+        switch model.state {
+        case .starting, .recording, .stopping:
+            return true
+        case .idle, .playing:
+            return false
         }
-        .buttonStyle(.borderedProminent)
-        .tint(model.state == .recording ? .secondary : Color.pink)
-        .disabled(model.state != .idle && model.state != .recording)
     }
 
-    private var stopTitle: String {
-        "Stop (\(elapsedText))"
+    /// Status line in the panel, following the recorder's state.
+    private var panelTitle: String {
+        switch model.state {
+        case .starting: return "Starting…"
+        case .stopping: return "Saving…"
+        default: return "Recording"
+        }
+    }
+
+    /// Bottom panel shown while recording: a pulsing red dot with status,
+    /// a large timer, and a big stop button.
+    private var recordingPanel: some View {
+        let isRecording = model.state == .recording
+        return VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "circle.fill")
+                    .foregroundStyle(.red)
+                    .symbolEffect(.pulse, isActive: isRecording)
+                    .accessibilityHidden(true)
+                Text(panelTitle)
+                    .font(.headline)
+                    .foregroundStyle(.red)
+            }
+
+            Text(elapsedText)
+                .font(.system(size: 44, weight: .light, design: .rounded))
+                .monospacedDigit()
+                .accessibilityLabel("Elapsed time \(elapsedText)")
+
+            Button {
+                Task { await model.toggleRecording() }
+            } label: {
+                ZStack {
+                    Circle()
+                        .strokeBorder(.secondary, lineWidth: 4)
+                        .frame(width: 72, height: 72)
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(.red)
+                        .frame(width: 28, height: 28)
+                }
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop Recording")
+            // Only stoppable once recording has actually begun, so a
+            // double-tap cannot race the asynchronous start.
+            .disabled(!isRecording)
+            .opacity(isRecording ? 1 : 0.4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+        .background(.regularMaterial)
+        .accessibilityElement(children: .contain)
     }
 
     /// Elapsed recording time as mm:ss.
+    /// Shows 00:00 while starting, since the model only resets the time
+    /// once recording has begun.
     private var elapsedText: String {
-        Duration.seconds(Int(model.elapsedRecordingTime))
+        let seconds = model.state == .starting ? 0 : Int(model.elapsedRecordingTime)
+        return Duration.seconds(seconds)
             .formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2)))
     }
 }
