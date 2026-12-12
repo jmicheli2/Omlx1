@@ -38,6 +38,15 @@ final class MovieModel {
     private(set) var movies: [Movie] = []
     private(set) var state: MovieState = .idle
 
+    /// On-device analyses keyed by movie id, loaded from disk on reload.
+    private(set) var analyses: [UUID: VideoAnalysis] = [:]
+
+    /// Movies currently being analyzed by FoundationModels.
+    private(set) var analyzingIDs: Set<UUID> = []
+
+    /// Per-movie analysis failure messages, keyed by movie id.
+    private(set) var analysisFailures: [UUID: String] = [:]
+
     /// Set when camera permission is denied, to drive an alert.
     var permissionDenied = false
 
@@ -134,6 +143,18 @@ final class MovieModel {
         }
         guard generation == reloadGeneration else { return }
         movies = built
+        loadAnalyses()
+    }
+
+    /// Load any stored analyses from disk into `analyses`.
+    private func loadAnalyses() {
+        var loaded: [UUID: VideoAnalysis] = [:]
+        for movie in movies {
+            if let analysis = VideoAnalysisStore.load(for: movie) {
+                loaded[movie.id] = analysis
+            }
+        }
+        analyses = loaded
     }
 
     /// Read a movie's duration off its asset, off the main actor.
@@ -296,6 +317,11 @@ final class MovieModel {
         // still in flight, so the new movie cannot be dropped by a stale one.
         if await recorder.stopRecording() != nil {
             await reload()
+            // Analyze the movie that was just saved right away; it's the
+            // newest one, so it's first in the list.
+            if let newest = movies.first {
+                analyze(newest)
+            }
         }
         state = .idle
         // A saved recording returns to the list.
@@ -402,6 +428,43 @@ final class MovieModel {
             stopPlayback()
         }
         try? FileManager.default.removeItem(at: movie.url)
+        VideoAnalysisStore.delete(for: movie)
+        analyses[movie.id] = nil
+        analysisFailures[movie.id] = nil
+        analyzingIDs.remove(movie.id)
         await reload()
+    }
+
+    // MARK: - On-device analysis
+
+    /// Whether a FoundationModels analysis of `movie` is in flight.
+    func isAnalyzing(_ movie: Movie) -> Bool {
+        analyzingIDs.contains(movie.id)
+    }
+
+    /// Kick off (or re-run) on-device analysis of `movie`.
+    ///
+    /// Results are cached on the model and persisted to disk by
+    /// `VideoAnalysisStore`. Duplicate calls for the same movie while one
+    /// is already running are ignored. Failures land in `analysisFailures`.
+    func analyze(_ movie: Movie) {
+        guard VideoAnalyzer.isAvailable else {
+            analysisFailures[movie.id] = VideoAnalyzer.unavailabilityReason
+            return
+        }
+        guard !analyzingIDs.contains(movie.id) else { return }
+        analyzingIDs.insert(movie.id)
+        analysisFailures[movie.id] = nil
+
+        Task { [weak self] in
+            defer { self?.analyzingIDs.remove(movie.id) }
+            do {
+                let analysis = try await VideoAnalyzer.shared.analyze(url: movie.url)
+                try? VideoAnalysisStore.save(analysis, for: movie)
+                self?.analyses[movie.id] = analysis
+            } catch {
+                self?.analysisFailures[movie.id] = error.localizedDescription
+            }
+        }
     }
 }

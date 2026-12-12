@@ -24,7 +24,11 @@ struct MoviesView: View {
                 } else {
                     ForEach(model.movies) { movie in
                         MovieRow(movie: movie,
-                                 onPlay: { model.play(movie) })
+                                 analysis: model.analyses[movie.id],
+                                 isAnalyzing: model.isAnalyzing(movie),
+                                 analysisFailure: model.analysisFailures[movie.id],
+                                 onPlay: { model.play(movie) },
+                                 onAnalyze: { model.analyze(movie) })
                     }
                     .onDelete { indexes in
                         // Map indexes to model objects before awaiting, so a
